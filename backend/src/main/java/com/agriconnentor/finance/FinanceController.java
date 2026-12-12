@@ -76,10 +76,13 @@ public class FinanceController {
         result.put("freightCharge", order.get("transport_charge"));
         result.put("freightPayer", transport == null ? "NOT_APPROVED" : (number(transport.get("payerUserId")) == number(order.get("buyer_id")) ? "BUYER" : "SELLER"));
         result.put("freightPaymentStatus", transport == null ? "NOT_CREATED" : transport.get("status"));
-        result.put("buyerExpenditure", ((java.math.BigDecimal)order.get("total_amount")).add(
-            "BUYER".equals(result.get("freightPayer")) && order.get("transport_charge") != null
-                ? (java.math.BigDecimal)order.get("transport_charge") : java.math.BigDecimal.ZERO));
-        result.put("sellerProceeds", order.get("total_amount"));
+        java.math.BigDecimal produceTotal = (java.math.BigDecimal)order.get("total_amount");
+        java.math.BigDecimal freightTotal = order.get("transport_charge") != null
+            ? (java.math.BigDecimal)order.get("transport_charge") : java.math.BigDecimal.ZERO;
+        result.put("buyerExpenditure", produceTotal.add(
+            "BUYER".equals(result.get("freightPayer")) ? freightTotal : java.math.BigDecimal.ZERO));
+        result.put("sellerProceeds", produceTotal.subtract(
+            "SELLER".equals(result.get("freightPayer")) ? freightTotal : java.math.BigDecimal.ZERO));
         result.put("settlementLabel", "DEMO / SIMULATED — no real money moved");
         result.put("simulated", true);
         return result;

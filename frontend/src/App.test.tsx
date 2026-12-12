@@ -73,6 +73,7 @@ describe('AgriConnentor landing page', () => {
   it('shows seller activity as readable dashboard metrics', async () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path: string) => {
       if (path === '/api/v1/auth/me') return { ok: true, status: 200, json: async () => ({ id: 1, email: 'seller@example.test', fullName: 'Demo Seller', roles: ['SELLER'], permissions: [] }) }
+      if (path === '/api/v1/dashboard/seller') return { ok: true, status: 200, json: async () => ({ role: 'SELLER', activeListings: 3, totalListings: 3, pendingOffers: 2, agreementsToConfirm: 1, salesOrders: 0, paymentsDue: 0, grossSalesAmount: 0 }) }
       if (path === '/api/v1/listings/mine') return { ok: true, status: 200, json: async () => [
         { id: 101, status: 'PUBLISHED', title: 'Tomatoes', commodity: 'Tomato', availableQuantity: 25, unit: 'KG', askingPrice: 20 },
         { id: 102, status: 'PARTIALLY_SOLD', title: 'Onions', commodity: 'Onion', availableQuantity: 30, unit: 'KG', askingPrice: 18 },
@@ -105,6 +106,7 @@ describe('AgriConnentor landing page', () => {
           : { id: 12, email: 'buyer02@demo.agriconnentor.local', fullName: 'Buyer Two', roles: ['BUYER'], permissions: [] }
         return { ok: true, status: 200, json: async () => user }
       }
+      if (path === '/api/v1/dashboard/seller') return { ok: true, status: 200, json: async () => ({ role: 'SELLER', activeListings: 3, totalListings: 3, pendingOffers: 2, agreementsToConfirm: 1, salesOrders: 0, paymentsDue: 0, grossSalesAmount: 0 }) }
       if (path === '/api/v1/listings/mine') return { ok: true, status: 200, json: async () => [{ id: 88, status: 'PUBLISHED', title: 'Private seller crop', commodity: 'Tomato', availableQuantity: 8, unit: 'KG', askingPrice: 12 }] }
       if (path === '/api/v1/offers/mine' || path === '/api/v1/agreements/mine' || path === '/api/v1/orders' || path === '/api/v1/finance/obligations' || path.startsWith('/api/v1/marketplace?')) return { ok: true, status: 200, json: async () => [] }
       if (path === '/api/v1/notifications/unread-count') return { ok: true, status: 200, json: async () => ({ unreadCount: 0 }) }

@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate, NavLink, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { apiRequest, beginSessionGeneration, clearCsrfToken, getBackendHealth, getCurrentUser, publishSessionChange, type SessionUser } from './lib/api'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -9,6 +9,10 @@ import { ShipmentPage, TransportationPage } from './TransportPages'
 import { useTranslation } from 'react-i18next'
 import { LanguageSwitcher } from './lib/LanguageSwitcher'
 import { ProduceImage } from './lib/ProduceImage'
+import { HarvestUrgencyBadge } from './lib/harvestUrgency'
+import { DemoRolePicker } from './features/auth/DemoRolePicker'
+import { DashboardMetricsSection } from './features/dashboard/DashboardView'
+import { TransactionEconomicsCalculator } from './features/finance/EconomicsCalculator'
 
 const benefits = [
   { number: '01', title: 'landing.benefit1Title', detail: 'landing.benefit1Text' },
@@ -351,6 +355,7 @@ function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const navigate = useNavigate()
   const client = useQueryClient()
   const registration = mode === 'register'
+  const [email, setEmail] = useState('')
   const mutation = useMutation({
     mutationFn: async (form: HTMLFormElement) => {
       const data = new FormData(form)
@@ -364,9 +369,10 @@ function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     },
   })
   return <><AppHeader user={null} /><main className="app-page narrow"><p className="eyebrow eyebrow-muted"><span /> {t('auth.account')}</p><h1>{registration ? t('auth.registerTitle') : t('auth.loginTitle')}</h1><p className="page-intro">{registration ? t('auth.registerIntro') : t('auth.loginIntro')}</p>
+    {!registration && <DemoRolePicker onSelectEmail={setEmail} />}
     <form className="form-card" onSubmit={(event) => { event.preventDefault(); mutation.mutate(event.currentTarget) }}>
       {registration && <><label>{t('auth.fullName')}<input name="fullName" required minLength={2} maxLength={120} autoComplete="name" /></label><label>{t('auth.phoneOptional')}<input name="phone" inputMode="tel" autoComplete="tel" /></label><label>{t('auth.accountType')}<select name="accountType" required defaultValue="SELLER"><option value="SELLER">{t('auth.seller')}</option><option value="BUYER">{t('auth.buyer')}</option><option value="SELLER_BUYER">{t('auth.buyerSeller')}</option><option value="TRANSPORTER">{t('auth.transporter')}</option></select></label></>}
-      <label>{t('auth.email')}<input name="email" type="email" required maxLength={254} autoComplete="email" /></label>
+      <label>{t('auth.email')}<input name="email" type="email" required maxLength={254} autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <label>{t('auth.password')}<input name="password" type="password" required minLength={registration ? 10 : 1} autoComplete={registration ? 'new-password' : 'current-password'} /></label>
       {mutation.error && <p className="form-error" role="alert">{mutation.error.message}</p>}
       <button className="button button-primary" disabled={mutation.isPending}>{mutation.isPending ? t('common.pleaseWait') : registration ? t('nav.createAccount') : t('nav.login')}</button>
@@ -389,57 +395,17 @@ function DashboardPage() {
   const transporter = workspace === 'transporter' && roles.includes('TRANSPORTER')
   const adminOnly = roles.includes('ADMIN') && !roles.some(role => ['SELLER', 'BUYER', 'TRANSPORTER'].includes(role))
   const listings = useApiQuery<Record<string, unknown>[]>('dashboard-listings', '/api/v1/listings/mine', seller)
-  const listingOfferQueries = useQueries({ queries: (listings.data ?? []).filter(row => ['PUBLISHED', 'PARTIALLY_SOLD'].includes(String(row.status))).map(row => ({
-    queryKey: ['dashboard-listing-offers', String(row.id)],
-    queryFn: () => apiRequest<Record<string, unknown>[]>('/api/v1/listings/' + String(row.id) + '/offers'),
-  })) })
   const offers = useApiQuery<Record<string, unknown>[]>('dashboard-buyer-offers', '/api/v1/offers/mine', buyer)
-  const agreements = useApiQuery<Record<string, unknown>[]>('dashboard-agreements', '/api/v1/agreements/mine', seller || buyer)
-  const orders = useApiQuery<Record<string, unknown>[]>('dashboard-orders', '/api/v1/orders', seller || buyer)
-  const obligations = useApiQuery<Record<string, unknown>[]>('dashboard-obligations', '/api/v1/finance/obligations')
   const transporterProfile = useApiQuery<Record<string, unknown>>('dashboard-transporter-profile', '/api/v1/transporter/profile', transporter)
-  const vehicles = useApiQuery<Record<string, unknown>[]>('dashboard-transporter-vehicles', '/api/v1/transporter/vehicles', transporter)
   const assignments = useApiQuery<Record<string, unknown>[]>('dashboard-transporter-assignments', '/api/v1/transporter/assignments', transporter)
   const marketplace = useApiQuery<Record<string, unknown>[]>('dashboard-marketplace', '/api/v1/marketplace?size=4', buyer)
   if (!user) return null
   const money = (value: unknown) => new Intl.NumberFormat(i18n.language, { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(Number(value ?? 0))
-  const activeOrders = (orders.data ?? []).filter(row => ['CONFIRMED', 'TRANSPORT_PENDING', 'TRANSPORT_ASSIGNED', 'IN_TRANSIT'].includes(String(row.status)))
-  const pendingAgreements = (agreements.data ?? []).filter(row => row.status === 'AWAITING_CONFIRMATION')
-  const pendingFinance = (obligations.data ?? []).filter(row => row.status === 'PENDING')
-  const availableListings = (listings.data ?? []).filter(row => ['PUBLISHED', 'PARTIALLY_SOLD'].includes(String(row.status)))
-  const incomingOffers = listingOfferQueries.flatMap(query => query.data ?? []).filter(row => row.status === 'SUBMITTED')
-  const countMetric = (label: string, value: number | null, detail: string, icon: string) => ({ label, value: value == null ? '—' : value.toLocaleString(i18n.language), detail, icon })
-  const sellerMetrics = [
-    countMetric('dashboard.activeListings', listings.isPending || listings.error ? null : availableListings.length, t('dashboard.activeListingsHint'), '◉'),
-    countMetric('dashboard.pendingOffers', listings.isPending || listings.error || listingOfferQueries.some(query => query.isPending) ? null : incomingOffers.length, t('dashboard.pendingOffersHint'), '≋'),
-    countMetric('dashboard.agreementsToConfirm', agreements.isPending || agreements.error ? null : pendingAgreements.length, t('dashboard.agreementsHint'), '✓'),
-    countMetric('dashboard.salesOrders', orders.isPending || orders.error ? null : (orders.data ?? []).length, t('dashboard.ordersHint'), '▤'),
-    countMetric('dashboard.paymentsDue', obligations.isPending || obligations.error ? null : pendingFinance.filter(row => Number(row.payerUserId) === user.id).length, t('dashboard.paymentHint'), '₹'),
-  ]
-  const buyerMetrics = [
-    countMetric('dashboard.submittedOffers', offers.isPending || offers.error ? null : (offers.data ?? []).filter(row => row.status === 'SUBMITTED').length, t('dashboard.offersHint'), '≋'),
-    countMetric('dashboard.activeReservations', offers.isPending || offers.error ? null : (offers.data ?? []).filter(row => ['RESERVED', 'ACCEPTED_FOR_AGREEMENT'].includes(String(row.status))).length, t('dashboard.reservationsHint'), '◉'),
-    countMetric('dashboard.agreementsToConfirm', agreements.isPending || agreements.error ? null : pendingAgreements.length, t('dashboard.agreementsHint'), '✓'),
-    countMetric('dashboard.purchases', orders.isPending || orders.error ? null : (orders.data ?? []).length, t('dashboard.ordersHint'), '▤'),
-    countMetric('dashboard.activeDeliveries', orders.isPending || orders.error ? null : activeOrders.filter(row => ['TRANSPORT_ASSIGNED', 'IN_TRANSIT'].includes(String(row.status))).length, t('dashboard.deliveryHint'), '➜'),
-    countMetric('dashboard.paymentsDue', obligations.isPending || obligations.error ? null : pendingFinance.filter(row => Number(row.payerUserId) === user.id).length, t('dashboard.paymentHint'), '₹'),
-  ]
-  const transporterMetrics = [
-    countMetric('dashboard.vehicles', vehicles.isPending || vehicles.error ? null : (vehicles.data ?? []).length, t('dashboard.vehicleHint'), '▣'),
-    countMetric('dashboard.vehiclesAvailable', vehicles.isPending || vehicles.error ? null : (vehicles.data ?? []).filter(row => row.active === true && row.availabilityStatus === 'AVAILABLE').length, t('dashboard.availableVehicleHint'), '✓'),
-    countMetric('dashboard.assignmentsToReview', assignments.isPending || assignments.error ? null : (assignments.data ?? []).filter(row => row.status === 'PROPOSED').length, t('dashboard.assignmentHint'), '≋'),
-    countMetric('dashboard.activeDeliveries', assignments.isPending || assignments.error ? null : (assignments.data ?? []).filter(row => ['ASSIGNED', 'PICKED_UP', 'IN_TRANSIT'].includes(String(row.shipmentStatus))).length, t('dashboard.deliveryHint'), '➜'),
-    countMetric('dashboard.completedDeliveries', assignments.isPending || assignments.error ? null : (assignments.data ?? []).filter(row => row.shipmentStatus === 'DELIVERED').length, t('dashboard.completedHint'), '✓'),
-    countMetric('dashboard.freightDue', obligations.isPending || obligations.error ? null : pendingFinance.filter(row => row.kind === 'TRANSPORT' && Number(row.payeeUserId) === user.id).length, t('dashboard.freightHint'), '₹'),
-  ]
-  const metrics = seller ? sellerMetrics : buyer ? buyerMetrics : transporter ? transporterMetrics : []
   const greeting = t('dashboard.welcome', { name: user.fullName })
   if (adminOnly) return <Navigate to="/admin" replace />
   return <PageFrame title={greeting} intro={t('dashboard.' + (seller ? 'sellerIntro' : buyer ? 'buyerIntro' : 'transporterIntro'))}>
     <section className="dashboard-identity"><span className="identity-avatar">{user.fullName.trim().split(/\s+/).slice(0, 2).map(name => name[0]).join('').toLocaleUpperCase()}</span><div><strong>{user.fullName}</strong><span>{user.email}</span></div><span className="role-chip">{user.roles.map(role => t('auth.' + role.toLowerCase())).join(' · ')}</span></section>
-    <section className="metric-grid dashboard-metrics" aria-label={t('dashboard.businessSummary')}>
-      {metrics.map(metric => <article className="dashboard-stat" key={metric.label}><span className="stat-icon" aria-hidden="true">{metric.icon}</span><span className="stat-label">{t(metric.label)}</span><strong>{metric.value}</strong><small>{metric.detail}</small></article>)}
-    </section>
+    {workspace !== 'admin' && <DashboardMetricsSection workspace={workspace} userId={user.id} />}
     <section className="dashboard-actions"><h2>{t('dashboard.nextAction')}</h2>
       <div className="action-card-grid">
         {seller && <Link className="dashboard-action-card primary-action" to="/listings/new"><span className="action-card-icon">＋</span><strong>{t('dashboard.sellProduce')}</strong><small>{t('dashboard.sellProduceHint')}</small></Link>}
@@ -482,7 +448,7 @@ function MarketplacePage() {
       <label>{t('market.minimumPrice')}<input name="minPrice" type="number" min="0" step="0.01" /></label><label>{t('market.maximumPrice')}<input name="maxPrice" type="number" min="0" step="0.01" /></label><label>{t('market.minimumQuantity')}<input name="minQuantity" type="number" min="0" step="0.001" /></label>
       <label>{t('market.sortBy')}<select name="sort"><option value="newest">{t('market.newest')}</option><option value="priceAsc">{t('market.priceLowHigh')}</option><option value="priceDesc">{t('market.priceHighLow')}</option><option value="availability">{t('market.availableDate')}</option></select></label><button className="button button-primary">{t('market.search')}</button>
     </form>
-    {listings.isPending?<p>{t('common.loading')}</p>:listings.error?<p role="alert">{listings.error.message}</p>:listings.data?.length?<><div className="data-grid">{listings.data.map((item)=><article className="data-card" key={String(item.id)}><ProduceImage crop={String(item.commodity)}/><span className="status-pill">{status(item.status)}</span><h2><Link to={`/marketplace/${String(item.id)}`}>{String(item.title)}</Link></h2><p>{crop(item.commodity)} · {String(item.variety)} · {t('market.grade')} {String(item.grade)}</p><strong>{money(item.askingPrice)} / {String(item.unit)}</strong><p>{Number(item.availableQuantity).toLocaleString(i18n.language)} {String(item.unit)} {t('market.availableQuantity').toLowerCase()}</p><PriceComparisonPreview listingId={String(item.id)}/><p>{String(item.pickupDistrict)}, {String(item.pickupState)}</p><p>{t('market.harvest')} {String(item.harvestDate)} · {t('market.availableFrom')} {String(item.availableFrom)}</p><p>{t('market.seller')}: {String(item.sellerName)}</p><Link to={`/marketplace/${String(item.id)}`}>{t('market.viewProduce')}</Link></article>)}</div>
+    {listings.isPending?<p>{t('common.loading')}</p>:listings.error?<p role="alert">{listings.error.message}</p>:listings.data?.length?<><div className="data-grid">{listings.data.map((item)=><article className="data-card" key={String(item.id)}><ProduceImage crop={String(item.commodity)}/><div className="page-actions"><span className="status-pill">{status(item.status)}</span><HarvestUrgencyBadge saleByDate={item.saleByDate} /></div><h2><Link to={`/marketplace/${String(item.id)}`}>{String(item.title)}</Link></h2><p>{crop(item.commodity)} · {String(item.variety)} · {t('market.grade')} {String(item.grade)}</p><strong>{money(item.askingPrice)} / {String(item.unit)}</strong><p>{Number(item.availableQuantity).toLocaleString(i18n.language)} {String(item.unit)} {t('market.availableQuantity').toLowerCase()}</p><PriceComparisonPreview listingId={String(item.id)}/><p>{String(item.pickupDistrict)}, {String(item.pickupState)}</p><p>{t('market.harvest')} {String(item.harvestDate)} · {t('market.availableFrom')} {String(item.availableFrom)}</p><p>{t('market.seller')}: {String(item.sellerName)}</p><Link to={`/marketplace/${String(item.id)}`}>{t('market.viewProduce')}</Link></article>)}</div>
       <div className="page-actions"><button className="button button-outline" disabled={page===0} onClick={()=>setPage(page-1)}>{t('market.previous')}</button><span>{t('market.page',{number:page+1})}</span><button className="button button-outline" disabled={listings.data.length<20} onClick={()=>setPage(page+1)}>{t('market.next')}</button></div></>:<div className="empty-state"><h2>{t('market.noAvailableListings')}</h2><p>{t('market.adjustFilters')}</p></div>}
   </PageFrame>
 }
@@ -496,7 +462,7 @@ function MarketplaceDetailPage() {
   const money=(value:unknown)=>new Intl.NumberFormat(i18n.language,{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number(value??0))
   const crop=(value:unknown)=>t(`crop.${String(value)}`,{defaultValue:String(value)})
   return <PageFrame title={item?String(item.title):t('market.productDetails')} intro={t('market.productDetailsIntro')}>
-    {detail.isPending?<p>{t('common.loading')}</p>:detail.error?<p role="alert">{detail.error.message}</p>:item&&<article className="data-card"><ProduceImage crop={String(item.commodity)}/><span className="status-pill">{t(`status.${String(item.status)}`,{defaultValue:String(item.status).toLowerCase().replaceAll('_',' ')})}</span><h2>{crop(item.commodity)} · {String(item.variety)} · {t('market.grade')} {String(item.grade)}</h2><p>{String(item.qualityNotes??t('market.noQualityNotes'))}</p><strong>{t('market.farmerPrice')}: {money(item.askingPrice)} / {String(item.unit)}</strong><p>{t('market.availableQuantity')}: {Number(item.availableQuantity).toLocaleString(i18n.language)} {String(item.unit)}</p><p>{t('market.harvest')}: {String(item.harvestDate)} · {t('market.availableFrom')}: {String(item.availableFrom)} · {t('market.saleBy')}: {String(item.saleByDate??'—')}</p><p>{t('market.pickupArea')}: {String(item.pickupDistrict)}, {String(item.pickupState)}. {t('market.privacyNote')}</p><button className="button button-outline" onClick={()=>setShowComparison(true)}>{t('market.compare')}</button>
+    {detail.isPending?<p>{t('common.loading')}</p>:detail.error?<p role="alert">{detail.error.message}</p>:item&&<article className="data-card"><ProduceImage crop={String(item.commodity)}/><div className="page-actions"><span className="status-pill">{t(`status.${String(item.status)}`,{defaultValue:String(item.status).toLowerCase().replaceAll('_',' ')})}</span><HarvestUrgencyBadge saleByDate={item.saleByDate} /></div><h2>{crop(item.commodity)} · {String(item.variety)} · {t('market.grade')} {String(item.grade)}</h2><p>{String(item.qualityNotes??t('market.noQualityNotes'))}</p><strong>{t('market.farmerPrice')}: {money(item.askingPrice)} / {String(item.unit)}</strong><p>{t('market.availableQuantity')}: {Number(item.availableQuantity).toLocaleString(i18n.language)} {String(item.unit)}</p><p>{t('market.harvest')}: {String(item.harvestDate)} · {t('market.availableFrom')}: {String(item.availableFrom)} · {t('market.saleBy')}: {String(item.saleByDate??'—')}</p><p>{t('market.pickupArea')}: {String(item.pickupDistrict)}, {String(item.pickupState)}. {t('market.privacyNote')}</p><button className="button button-outline" onClick={()=>setShowComparison(true)}>{t('market.compare')}</button>
       {showComparison&&(comparison.isPending?<p>{t('market.checking')}</p>:comparison.error?<p role="alert">{comparison.error.message}</p>:comparison.data?.comparable?<div className="comparison-panel"><h3>{t('market.referenceLabel')}</h3><p>{String(((comparison.data.reference as Record<string,unknown>)?.source as Record<string,unknown>)?.synthetic?t('market.synthetic'):((comparison.data.reference as Record<string,unknown>)?.source as Record<string,unknown>)?.displayName)}</p><p>{t('market.observed')}: {String((comparison.data.reference as Record<string,unknown>)?.observationDate)} · {String((comparison.data.reference as Record<string,unknown>)?.market??'')}</p><p>{Number(comparison.data.difference)>0?t('market.askAbove',{amount:money(comparison.data.difference)}):Number(comparison.data.difference)<0?t('market.askBelow',{amount:money(Math.abs(Number(comparison.data.difference)))}):t('market.askMatches')}</p>{Boolean(comparison.data.belowMarketWarning)&&<p className="market-warning">{t('market.belowMarketWarning')}</p>}</div>:<p className="empty-state">{String(comparison.data?.message??t('market.noReference'))}</p>)}
     </article>}
     {item&&<OfferForm listingId={String(item.id)} unit={String(item.unit)} minimum={Number(item.minPurchaseQuantity)} />}
@@ -621,6 +587,7 @@ function PaymentsPage() {
       <div className="data-grid">{orderIds.map(id=><OrderFinancialSummary key={id} orderId={id}/>)}</div>
       <div className="data-grid">{query.data.map(row=><PaymentObligationCard key={String(row.id)} row={row}/>)}</div>
     </>:<div className="empty-state"><h2>{t('finance.empty')}</h2><p>{t('finance.emptyIntro')}</p></div>}
+    <TransactionEconomicsCalculator />
   </PageFrame>
 }
 
@@ -666,7 +633,7 @@ function OrderFinancialSummary({orderId}:{orderId:string}) {
   if(query.isPending)return <article className="data-card"><p>{t('common.loading')}</p></article>
   if(query.error||!query.data)return <article className="data-card" role="alert"><p>{query.error?.message??'Financial summary unavailable'}</p></article>
   const row=query.data
-  return <article className="data-card"><span className="status-pill">Order {orderId}</span><h2>{t('finance.title')}</h2><p>{String(row.quantity)} {String(row.unit)} ? {money(row.unitPrice)} / unit</p><p>{t('finance.produce')}: {money(row.produceAmount)} ? {status(row.producePaymentStatus)}</p><p>{t('finance.freight')}: {row.freightCharge==null?t('finance.notCreated'):money(row.freightCharge)} ? {t('finance.freightPayer')}: {String(row.freightPayer)}</p><p>{t('finance.buyerTotal')}: {money(row.buyerExpenditure)}</p><p>{t('finance.sellerTotal')}: {money(row.sellerProceeds)}</p><Link to={'/orders/'+orderId}>View order</Link></article>
+  return <article className="data-card"><span className="status-pill">Order {orderId}</span><h2>{t('finance.title')}</h2><p>{String(row.quantity)} {String(row.unit)} · {money(row.unitPrice)} / unit</p><p>{t('finance.produce')}: {money(row.produceAmount)} · {status(row.producePaymentStatus)}</p><p>{t('finance.freight')}: {row.freightCharge==null?t('finance.notCreated'):money(row.freightCharge)} · {t('finance.freightPayer')}: {String(row.freightPayer)}</p><p>{t('finance.buyerTotal')}: {money(row.buyerExpenditure)}</p><p>{t('finance.sellerTotal')}: {money(row.sellerProceeds)}</p><Link to={'/orders/'+orderId}>View order</Link></article>
 }
 
 function PaymentObligationCard({row}:{row:Record<string,unknown>}) {
@@ -675,7 +642,7 @@ function PaymentObligationCard({row}:{row:Record<string,unknown>}) {
   const mutation=useMutation({mutationFn:()=>apiRequest<Record<string,unknown>>('/api/v1/payment-obligations/'+String(row.id)+'/simulate-payment',{method:'POST',headers:{'Idempotency-Key':idempotencyKey.current},body:JSON.stringify({acknowledgeSimulation:true})}),onSuccess:()=>client.invalidateQueries({queryKey:['payment-obligations']})})
   const money=new Intl.NumberFormat(i18n.language,{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number(row.amount??0))
   const paid=row.status==='SIMULATED_PAID'
-  return <article className="data-card"><span className={'status-pill '+(paid?'status-simulated':'')}>{paid?t('finance.simulatedPaid'):t('finance.pending')}</span><h2>{row.kind==='TRANSPORT'?t('finance.freight'):t('finance.produce')}</h2><strong>{money}</strong><p>{t('finance.payer')}: {String(row.payerName)} ? {t('finance.payee')}: {String(row.payeeName)}</p><p>Order <Link to={'/orders/'+String(row.orderId)}>{String(row.orderId)}</Link></p>{typeof row.transportAssignmentId==='number'&&<p>Transport assignment {String(row.transportAssignmentId)}</p>}{paid&&<p>{t('finance.reference')}: {String(row.reference??'Recorded')}</p>}
+  return <article className="data-card"><span className={'status-pill '+(paid?'status-simulated':'')}>{paid?t('finance.simulatedPaid'):t('finance.pending')}</span><h2>{row.kind==='TRANSPORT'?t('finance.freight'):t('finance.produce')}</h2><strong>{money}</strong><p>{t('finance.payer')}: {String(row.payerName)} · {t('finance.payee')}: {String(row.payeeName)}</p><p>Order <Link to={'/orders/'+String(row.orderId)}>{String(row.orderId)}</Link></p>{typeof row.transportAssignmentId==='number'&&<p>Transport assignment {String(row.transportAssignmentId)}</p>}{paid&&<p>{t('finance.reference')}: {String(row.reference??'Recorded')}</p>}
     {row.canSimulate===true&&row.status==='PENDING'&&<form onSubmit={event=>{event.preventDefault();if(acknowledged)mutation.mutate()}}><label className="checkbox-label"><input type="checkbox" checked={acknowledged} onChange={event=>setAcknowledged(event.currentTarget.checked)}/>{t('finance.acknowledge')}</label><button className="button button-primary" disabled={!acknowledged||mutation.isPending}>{mutation.isPending?t('common.pleaseWait'):t('finance.pay')}</button></form>}
     {mutation.error&&<p className="form-error" role="alert">{mutation.error.message||t('finance.paymentError')}</p>}
   </article>
@@ -683,7 +650,7 @@ function PaymentObligationCard({row}:{row:Record<string,unknown>}) {
 
 function ListingsPage() {
   const query = useApiQuery<Record<string, unknown>[]>('my-listings', '/api/v1/listings/mine')
-  return <PageFrame title="My produce" intro="Manage your drafts and active produce listings."><div className="page-actions"><Link className="button button-primary" to="/listings/new">Create listing</Link></div>{query.isPending ? <p>Loading your listings…</p> : query.error ? <p role="alert">{query.error.message}</p> : query.data?.length ? <div className="data-grid">{query.data.map((row) => <article className="data-card" key={String(row.id)}><ProduceImage crop={String(row.commodity)}/><span className="status-pill">{String(row.status)}</span><h2>{String(row.title)}</h2><p>{String(row.commodity)} · {String(row.availableQuantity)} {String(row.unit)} available</p><strong>₹{String(row.askingPrice)} / {String(row.unit)}</strong><p>{String(row.pickupDistrict)}, {String(row.pickupState)}</p><div className="page-actions"><Link className="button button-outline" to={`/listings/${String(row.id)}/edit`}>Edit</Link>{['PUBLISHED','PARTIALLY_SOLD'].includes(String(row.status))&&<Link className="button button-outline" to={'/listings/'+String(row.id)+'/offers'}>Review offers</Link>}<ListingActions id={String(row.id)} status={String(row.status)} /></div></article>)}</div> : <div className="empty-state"><h2>No produce added</h2><p>Create a draft and publish it when its harvest, availability and pickup details are ready.</p></div>}</PageFrame>
+  return <PageFrame title="My produce" intro="Manage your drafts and active produce listings."><div className="page-actions"><Link className="button button-primary" to="/listings/new">Create listing</Link></div>{query.isPending ? <p>Loading your listings…</p> : query.error ? <p role="alert">{query.error.message}</p> : query.data?.length ? <div className="data-grid">{query.data.map((row) => <article className="data-card" key={String(row.id)}><ProduceImage crop={String(row.commodity)}/><div className="page-actions"><span className="status-pill">{String(row.status)}</span><HarvestUrgencyBadge saleByDate={row.saleByDate} /></div><h2>{String(row.title)}</h2><p>{String(row.commodity)} · {String(row.availableQuantity)} {String(row.unit)} available</p><strong>₹{String(row.askingPrice)} / {String(row.unit)}</strong><p>{String(row.pickupDistrict)}, {String(row.pickupState)}</p><div className="page-actions"><Link className="button button-outline" to={`/listings/${String(row.id)}/edit`}>Edit</Link>{['PUBLISHED','PARTIALLY_SOLD'].includes(String(row.status))&&<Link className="button button-outline" to={'/listings/'+String(row.id)+'/offers'}>Review offers</Link>}<ListingActions id={String(row.id)} status={String(row.status)} /></div></article>)}</div> : <div className="empty-state"><h2>No produce added</h2><p>Create a draft and publish it when its harvest, availability and pickup details are ready.</p></div>}</PageFrame>
 }
 
 function ListingForm() {

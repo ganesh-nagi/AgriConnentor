@@ -1,13 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import type { TFunction } from 'i18next'
+import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apiRequest, getCurrentUser } from './lib/api'
 import { ProduceImage } from './lib/ProduceImage'
+import { OfferAdvisor, sortOffers, type OfferCandidate, type OfferSortOption } from './features/trading/OfferAdvisor'
+import { OrderFinancialSummaryCard } from './features/finance/EconomicsCalculator'
 
 type Row = Record<string, unknown>
 const text = (row: Row, key: string) => String(row[key] ?? '')
 const money = (value: unknown) => `₹${Number(value ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+const tradingStatus = (t: TFunction, status: string) =>
+  t(`trading.statuses.${status}`, { defaultValue: status.toLowerCase().replaceAll('_', ' ') })
 
 export function OfferForm({ listingId, unit, minimum }: { listingId: string; unit: string; minimum: number }) {
+  const { t } = useTranslation()
   const client = useQueryClient()
   const mutation = useMutation({
     mutationFn: (form: HTMLFormElement) => {
@@ -20,54 +28,201 @@ export function OfferForm({ listingId, unit, minimum }: { listingId: string; uni
     },
     onSuccess: () => { void client.invalidateQueries({ queryKey: ['offers'] }) },
   })
-  return <form className="form-card listing-form" onSubmit={event => { event.preventDefault(); mutation.mutate(event.currentTarget) }}>
-    <h3>Make a buyer offer</h3>
-    <label>Quantity ({unit})<input name="requestedQuantity" type="number" min={minimum} step="0.001" required /></label>
-    <label>Offer price per {unit}<input name="offeredPrice" type="number" min="0.01" step="0.01" required /></label>
-    <label>Required delivery date<input name="requiredDeliveryDate" type="date" /></label>
-    <label>Delivery notes<textarea name="deliveryInfo" maxLength={500} /></label>
-    {mutation.error && <p className="form-error" role="alert">{mutation.error.message}</p>}
-    {mutation.isSuccess && <p role="status">Offer submitted. The seller will review your quantity and price.</p>}
-    <button className="button button-primary" disabled={mutation.isPending}>{mutation.isPending ? 'Submitting…' : 'Submit offer'}</button>
-  </form>
+  return (
+    <form className="form-card listing-form" onSubmit={event => { event.preventDefault(); mutation.mutate(event.currentTarget) }}>
+      <h3>{t('trading.offerFormTitle')}</h3>
+      <label>{t('trading.quantityLabel', { unit })}<input name="requestedQuantity" type="number" min={minimum} step="0.001" required /></label>
+      <label>{t('trading.offerPricePerUnit', { unit })}<input name="offeredPrice" type="number" min="0.01" step="0.01" required /></label>
+      <label>{t('trading.requiredDeliveryDate')}<input name="requiredDeliveryDate" type="date" /></label>
+      <label>{t('trading.deliveryNotes')}<textarea name="deliveryInfo" maxLength={500} /></label>
+      {mutation.error && <p className="form-error" role="alert">{mutation.error.message}</p>}
+      {mutation.isSuccess && <p role="status">{t('trading.offerSubmitted')}</p>}
+      <button className="button button-primary" disabled={mutation.isPending}>
+        {mutation.isPending ? t('trading.submittingOffer') : t('trading.submitOffer')}
+      </button>
+    </form>
+  )
 }
 
 export function ListingOffersPage() {
+  const { t } = useTranslation()
   const { id = '' } = useParams()
   const client = useQueryClient()
+  const [sortBy, setSortBy] = useState<OfferSortOption>('revenueDesc')
+  const listing = useQuery({ queryKey: ['listing-detail', id], queryFn: () => apiRequest<Row>(`/api/v1/listings/${id}`), enabled: Boolean(id) })
   const offers = useQuery({ queryKey: ['listing-offers', id], queryFn: () => apiRequest<Row[]>(`/api/v1/listings/${id}/offers`) })
   const shortlist = useMutation({
     mutationFn: ({ offerId, quantity }: { offerId: string; quantity: number }) => apiRequest(`/api/v1/offers/${offerId}/shortlist`, { method: 'POST', body: JSON.stringify({ requestedQuantity: quantity }) }),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: ['listing-offers', id] }) },
+    onSuccess: () => { void client.invalidateQueries({ queryKey: ['listing-offers', id] }); void client.invalidateQueries({ queryKey: ['listing-detail', id] }) },
   })
   const decline = useMutation({ mutationFn: (offerId: string) => apiRequest(`/api/v1/offers/${offerId}/decline`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['listing-offers', id] }) } })
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Seller workspace</p><h1>Buyer offers</h1><p className="page-intro">Compare the requested quantity, price and potential produce revenue. Shortlisting temporarily reserves inventory.</p>
-    {offers.isPending ? <p>Loading offers…</p> : offers.error ? <p role="alert">{offers.error.message}</p> : offers.data?.length ? <div className="data-grid">{offers.data.map(row => <article className="data-card" key={text(row, 'id')}><span className="status-pill">{text(row, 'status')}</span><h2>{text(row, 'buyerName')}</h2><p>Quantity: {text(row, 'requestedQuantity')}</p><p>Offer: {money(row.offeredPrice)} per unit</p><strong>Potential revenue: {money(row.potentialRevenue)}</strong><p>Expires: {text(row, 'expiresAt')}</p>{text(row, 'status') === 'SUBMITTED' && <form className="page-actions" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); shortlist.mutate({ offerId: text(row, 'id'), quantity: Number(data.get('quantity')) }) }}><label>Reserve quantity<input name="quantity" type="number" min="0.001" step="0.001" max={text(row, 'requestedQuantity')} defaultValue={text(row, 'requestedQuantity')} required /></label><button className="button button-primary" disabled={shortlist.isPending}>Shortlist and reserve</button><button type="button" className="button button-outline" onClick={() => decline.mutate(text(row, 'id'))}>Decline</button></form>}{(shortlist.error || decline.error) && <p className="form-error" role="alert">{(shortlist.error || decline.error)?.message}</p>}</article>)}</div> : <div className="empty-state"><h2>No offers yet</h2><p>Buyer offers will appear here with quantity and revenue comparisons.</p></div>}
-  </main>
+  const candidates: OfferCandidate[] = (offers.data ?? []).map(row => ({
+    id: String(row.id ?? ''),
+    buyerName: text(row, 'buyerName'),
+    requestedQuantity: Number(row.requestedQuantity ?? 0),
+    offeredPrice: Number(row.offeredPrice ?? 0),
+    potentialRevenue: row.potentialRevenue != null ? Number(row.potentialRevenue) : undefined,
+    requiredDeliveryDate: row.requiredDeliveryDate ? String(row.requiredDeliveryDate) : null,
+    expiresAt: row.expiresAt ? String(row.expiresAt) : null,
+    status: text(row, 'status'),
+  }))
+  const sortedRows = sortOffers(candidates, sortBy)
+    .map(candidate => (offers.data ?? []).find(row => String(row.id ?? '') === String(candidate.id)))
+    .filter((row): row is Row => Boolean(row))
+  const availableQty = Number(listing.data?.availableQuantity ?? 0)
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.sellerWorkspace')}</p>
+      <h1>{t('trading.buyerOffersTitle')}</h1>
+      <p className="page-intro">{t('trading.buyerOffersIntro')}</p>
+      {offers.data && offers.data.length > 0 && listing.data && (
+        <OfferAdvisor
+          offers={candidates}
+          availableQuantity={availableQty}
+          unit={listing.data.unit ? String(listing.data.unit) : 'KG'}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
+        />
+      )}
+      {offers.isPending ? <p>{t('trading.loadingOffers')}</p> : offers.error ? <p role="alert">{offers.error.message}</p> : sortedRows.length ? (
+        <div className="data-grid">
+          {sortedRows.map(row => (
+            <article className="data-card" key={text(row, 'id')}>
+              <span className="status-pill">{tradingStatus(t, text(row, 'status'))}</span>
+              <h2>{text(row, 'buyerName')}</h2>
+              <p>{t('trading.quantityValue', { quantity: text(row, 'requestedQuantity') })}</p>
+              <p>{t('trading.offerPerUnit', { amount: money(row.offeredPrice) })}</p>
+              <strong>{t('trading.potentialRevenue', { amount: money(row.potentialRevenue) })}</strong>
+              <p>{t('trading.expiresAt', { date: text(row, 'expiresAt') })}</p>
+              {text(row, 'status') === 'SUBMITTED' && (
+                <form className="page-actions" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); shortlist.mutate({ offerId: text(row, 'id'), quantity: Number(data.get('quantity')) }) }}>
+                  <label>{t('trading.reserveQuantity')}<input name="quantity" type="number" min="0.001" step="0.001" max={text(row, 'requestedQuantity')} defaultValue={text(row, 'requestedQuantity')} required /></label>
+                  <button className="button button-primary" disabled={shortlist.isPending}>{t('trading.shortlistAndReserve')}</button>
+                  <button type="button" className="button button-outline" onClick={() => decline.mutate(text(row, 'id'))}>{t('trading.decline')}</button>
+                </form>
+              )}
+              {(shortlist.error || decline.error) && <p className="form-error" role="alert">{(shortlist.error || decline.error)?.message}</p>}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <h2>{t('trading.noOffersYet')}</h2>
+          <p>{t('trading.noOffersYetHint')}</p>
+        </div>
+      )}
+    </main>
+  )
 }
 
 export function OffersPage() {
+  const { t } = useTranslation()
   const offers = useQuery({ queryKey: ['offers'], queryFn: () => apiRequest<Row[]>('/api/v1/offers/mine') })
   const reservations = useQuery({ queryKey: ['reservations'], queryFn: () => apiRequest<Row[]>('/api/v1/reservations/mine') })
   const client = useQueryClient()
   const navigate = useNavigate()
   const withdraw = useMutation({ mutationFn: (id: string) => apiRequest(`/api/v1/offers/${id}/withdraw`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['offers'] }) } })
   const negotiate = useMutation({ mutationFn: (id: string) => apiRequest<Row>(`/api/v1/offers/${id}/agreements`, { method: 'POST' }), onSuccess: result => { void client.invalidateQueries({ queryKey: ['agreements'] }); navigate(`/agreements/${text(result, 'id')}`) } })
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Buyer workspace</p><h1>My offers</h1><p className="page-intro">Track offers, reserved allocations and negotiation status.</p>{offers.isPending ? <p>Loading offers…</p> : offers.error ? <p role="alert">{offers.error.message}</p> : offers.data?.length ? <div className="data-grid">{offers.data.map(row => { const reservation = reservations.data?.find(item => text(item, 'offerId') === text(row, 'id') && text(item, 'status') === 'ACTIVE'); return <article className="data-card" key={text(row, 'id')}><span className="status-pill">{text(row, 'status')}</span><h2>{text(row, 'listingTitle')}</h2><p>{text(row, 'requestedQuantity')} at {money(row.offeredPrice)} per unit · potential {money(row.potentialRevenue)}</p>{reservation && <><p>Reserved: {text(reservation, 'quantity')} · {text(reservation, 'allocationApproval')} · expires {text(reservation, 'expiresAt')}</p>{text(reservation, 'allocationApproval') === 'PENDING_BUYER' ? <AllocationActions id={text(reservation, 'id')} /> : <button className="button button-primary" onClick={() => negotiate.mutate(text(row, 'id'))}>Start phone negotiation</button>}</>}{text(row, 'status') === 'SUBMITTED' && <button className="button button-outline" onClick={() => withdraw.mutate(text(row, 'id'))}>Withdraw offer</button>}{(withdraw.error || negotiate.error) && <p className="form-error" role="alert">{(withdraw.error || negotiate.error)?.message}</p>}</article> })}</div> : <div className="empty-state"><h2>No buyer offers</h2><Link className="button button-primary" to="/marketplace">Browse produce</Link></div>}</main>
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.buyerWorkspace')}</p>
+      <h1>{t('trading.myOffersTitle')}</h1>
+      <p className="page-intro">{t('trading.myOffersIntro')}</p>
+      {offers.isPending ? <p>{t('trading.loadingOffers')}</p> : offers.error ? <p role="alert">{offers.error.message}</p> : offers.data?.length ? (
+        <div className="data-grid">
+          {offers.data.map(row => {
+            const reservation = reservations.data?.find(item => text(item, 'offerId') === text(row, 'id') && text(item, 'status') === 'ACTIVE')
+            return (
+              <article className="data-card" key={text(row, 'id')}>
+                <span className="status-pill">{tradingStatus(t, text(row, 'status'))}</span>
+                <h2>{text(row, 'listingTitle')}</h2>
+                <p>{t('trading.offerSummaryLine', { quantity: text(row, 'requestedQuantity'), price: money(row.offeredPrice), revenue: money(row.potentialRevenue) })}</p>
+                {reservation && (
+                  <>
+                    <p>{t('trading.reservationLine', { quantity: text(reservation, 'quantity'), approval: tradingStatus(t, text(reservation, 'allocationApproval')), expiresAt: text(reservation, 'expiresAt') })}</p>
+                    {text(reservation, 'allocationApproval') === 'PENDING_BUYER'
+                      ? <AllocationActions id={text(reservation, 'id')} />
+                      : <button className="button button-primary" onClick={() => negotiate.mutate(text(row, 'id'))}>{t('trading.startPhoneNegotiation')}</button>}
+                  </>
+                )}
+                {text(row, 'status') === 'SUBMITTED' && <button className="button button-outline" onClick={() => withdraw.mutate(text(row, 'id'))}>{t('trading.withdrawOffer')}</button>}
+                {(withdraw.error || negotiate.error) && <p className="form-error" role="alert">{(withdraw.error || negotiate.error)?.message}</p>}
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <h2>{t('trading.noBuyerOffers')}</h2>
+          <Link className="button button-primary" to="/marketplace">{t('trading.browseProduce')}</Link>
+        </div>
+      )}
+    </main>
+  )
 }
 
 function AllocationActions({ id }: { id: string }) {
+  const { t } = useTranslation()
   const client = useQueryClient()
   const decide = useMutation({ mutationFn: (action: 'approve' | 'reject') => apiRequest(`/api/v1/reservations/${id}/allocation/${action}`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['reservations'] }); void client.invalidateQueries({ queryKey: ['offers'] }) } })
-  return <div className="page-actions"><span>The seller proposed a partial allocation.</span><button className="button button-primary" onClick={() => decide.mutate('approve')}>Approve allocation</button><button className="button button-outline" onClick={() => decide.mutate('reject')}>Reject and release</button>{decide.error && <p className="form-error" role="alert">{decide.error.message}</p>}</div>
+  return (
+    <div className="page-actions">
+      <span>{t('trading.partialAllocationNotice')}</span>
+      <button className="button button-primary" onClick={() => decide.mutate('approve')}>{t('trading.approveAllocation')}</button>
+      <button className="button button-outline" onClick={() => decide.mutate('reject')}>{t('trading.rejectAndRelease')}</button>
+      {decide.error && <p className="form-error" role="alert">{decide.error.message}</p>}
+    </div>
+  )
 }
 
 export function AgreementsPage() {
+  const { t } = useTranslation()
   const agreements = useQuery({ queryKey: ['agreements'], queryFn: () => apiRequest<Row[]>('/api/v1/agreements/mine') })
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Trading</p><h1>Agreements</h1><p className="page-intro">Review the produce, delivery terms and current version. Both parties confirm the same terms before an order is created.</p>{agreements.isPending ? <p>Loading agreements…</p> : agreements.error ? <p role="alert">{agreements.error.message}</p> : agreements.data?.length ? <div className="data-grid">{agreements.data.map(row => { const waiting = text(row, 'status') === 'AWAITING_CONFIRMATION'; const nextAction = waiting ? (row.youConfirmedVersion ? 'You confirmed this version. Waiting for the other party.' : 'Your confirmation is needed next.') : text(row, 'status') === 'CONFIRMED' ? 'Both parties confirmed; the order is ready.' : 'Review the latest agreement status.'; return <article className="data-card transaction-card" key={text(row, 'id')}><div className="transaction-card-heading"><ProduceImage crop={text(row, 'commodity')} className="transaction-image"/><div><span className="status-pill">{text(row, 'status')}</span><h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2><p>{text(row, 'commodity')} · Version {text(row, 'agreementVersion')}</p></div></div><p>{text(row, 'negotiatedQuantity')} {text(row, 'unit')} at {money(row.negotiatedUnitPrice)} per unit</p><p>Delivery {text(row, 'deliveryDate')}</p><p className="next-action">{nextAction}</p><Link className="button button-outline" to={`/agreements/${text(row, 'id')}`}>Review terms</Link></article> })}</div> : <div className="empty-state"><h2>No agreements underway</h2><p>Shortlisted offers appear here when a party starts negotiation.</p><Link className="button button-primary" to="/offers">View offers</Link></div>}</main>
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.tradingLabel')}</p>
+      <h1>{t('trading.agreementsTitle')}</h1>
+      <p className="page-intro">{t('trading.agreementsIntro')}</p>
+      {agreements.isPending ? <p>{t('trading.loadingAgreements')}</p> : agreements.error ? <p role="alert">{agreements.error.message}</p> : agreements.data?.length ? (
+        <div className="data-grid">
+          {agreements.data.map(row => {
+            const waiting = text(row, 'status') === 'AWAITING_CONFIRMATION'
+            const nextAction = waiting
+              ? (row.youConfirmedVersion ? t('trading.waitingOtherParty') : t('trading.yourConfirmationNeeded'))
+              : text(row, 'status') === 'CONFIRMED'
+                ? t('trading.bothConfirmedOrderReady')
+                : t('trading.reviewLatestStatus')
+            return (
+              <article className="data-card transaction-card" key={text(row, 'id')}>
+                <div className="transaction-card-heading">
+                  <ProduceImage crop={text(row, 'commodity')} className="transaction-image" />
+                  <div>
+                    <span className="status-pill">{tradingStatus(t, text(row, 'status'))}</span>
+                    <h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2>
+                    <p>{t('trading.commodityVersion', { commodity: text(row, 'commodity'), version: text(row, 'agreementVersion') })}</p>
+                  </div>
+                </div>
+                <p>{t('trading.quantityAtPricePerUnit', { quantity: text(row, 'negotiatedQuantity'), unit: text(row, 'unit'), price: money(row.negotiatedUnitPrice) })}</p>
+                <p>{t('trading.deliveryDateLine', { date: text(row, 'deliveryDate') })}</p>
+                <p className="next-action">{nextAction}</p>
+                <Link className="button button-outline" to={`/agreements/${text(row, 'id')}`}>{t('trading.reviewTerms')}</Link>
+              </article>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <h2>{t('trading.noAgreementsTitle')}</h2>
+          <p>{t('trading.noAgreementsHint')}</p>
+          <Link className="button button-primary" to="/offers">{t('trading.viewOffers')}</Link>
+        </div>
+      )}
+    </main>
+  )
 }
 
 export function AgreementDetailPage() {
+  const { t } = useTranslation()
   const { id = '' } = useParams()
   const client = useQueryClient()
   const agreement = useQuery({ queryKey: ['agreement', id], queryFn: () => apiRequest<Row>(`/api/v1/agreements/${id}`) })
@@ -83,26 +238,193 @@ export function AgreementDetailPage() {
   const confirmations = (row?.confirmations as Row[] | undefined) ?? []
   const ownConfirmation = confirmations.some(item => text(item, 'partyRole') === partyRole && text(item, 'agreementVersion') === text(row ?? {}, 'agreementVersion'))
   const nextParty = ownConfirmation ? (partyRole === 'SELLER' ? 'BUYER' : 'SELLER') : partyRole
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Agreement</p><h1>Review the agreement</h1>{agreement.isPending ? <p>Loading agreement…</p> : agreement.error || !row ? <p role="alert">{agreement.error?.message ?? 'Agreement not found'}</p> : <><p className="page-intro">Version {text(row, 'agreementVersion')} · {text(row, 'status')}. A provisional selection is not a confirmed order. Both parties confirm the same version after reviewing the terms.</p><section className="data-grid"><article className="data-card"><ProduceImage crop={text(row, 'commodity')} className="transaction-image"/><h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2><h3>Authorized parties</h3><Contact contact={row.sellerContact as Row} label="Seller" /><Contact contact={row.buyerContact as Row} label="Buyer" />{text(row, 'status') === 'AWAITING_CONFIRMATION' && <p className="next-action">{partyRole ? ownConfirmation ? `You confirmed this version. Waiting for ${nextParty.toLowerCase()} confirmation.` : `Your ${partyRole.toLowerCase()} confirmation is needed next.` : 'Only the buyer and seller can confirm this agreement.'}</p>}</article><article className="data-card"><h2>Current terms</h2><p>{text(row, 'negotiatedQuantity')} {text(row, 'unit')} at {money(row.negotiatedUnitPrice)} per unit</p><p>Delivery: {text(row, 'deliveryDate')} · {text(row, 'deliveryAddress')}</p><p>Notes: {text(row, 'termsNotes') || 'None'}</p><p>Produce amount: {money(Number(row.negotiatedQuantity) * Number(row.negotiatedUnitPrice))}. Transport is recorded separately and is not included.</p><div>{confirmations.map(item => <p key={text(item, 'partyRole')}>{text(item, 'partyRole')} confirmed version {text(item, 'agreementVersion')}</p>)}</div></article></section>
-    {['DRAFT', 'AWAITING_CONFIRMATION'].includes(text(row, 'status')) && <form className="form-card listing-form" onSubmit={event => { event.preventDefault(); edit.mutate(event.currentTarget) }}><h2>Propose revised terms</h2><label>Quantity<input name="negotiatedQuantity" type="number" min="0.001" step="0.001" defaultValue={text(row, 'negotiatedQuantity')} required /></label><label>Produce price per unit<input name="negotiatedUnitPrice" type="number" min="0.01" step="0.01" defaultValue={text(row, 'negotiatedUnitPrice')} required /></label><label>Delivery date<input name="deliveryDate" type="date" defaultValue={text(row, 'deliveryDate')} required /></label><label>Delivery address<input name="deliveryAddress" maxLength={300} defaultValue={text(row, 'deliveryAddress')} required /></label><label>Terms notes<textarea name="termsNotes" maxLength={2000} defaultValue={text(row, 'termsNotes')} /></label><button className="button button-outline" disabled={edit.isPending}>Save new version</button></form>}
-    {text(row, 'status') === 'AWAITING_CONFIRMATION' && <div className="page-actions"><button className="button button-primary" disabled={!partyRole || ownConfirmation || confirm.isPending} onClick={() => confirm.mutate(row)}>{ownConfirmation ? 'Version confirmed' : `Confirm version ${text(row, 'agreementVersion')}`}</button><button className="button button-outline" disabled={reject.isPending} onClick={() => reject.mutate()}>Reject and release reservation</button></div>}
-    {(edit.error || confirm.error || reject.error) && <p className="form-error" role="alert">{(edit.error || confirm.error || reject.error)?.message}</p>}
-    <h2>Term history</h2>{revisions.data?.map(revision => <article className="data-card" key={text(revision, 'agreementVersion')}><strong>Version {text(revision, 'agreementVersion')}</strong><p>{text(revision, 'negotiatedQuantity')} {text(revision, 'unit')} at {money(revision.negotiatedUnitPrice)} · {text(revision, 'deliveryDate')}</p></article>)}
-  </>}</main>
+  const roleLabel = (role: string) => role === 'SELLER' ? t('trading.sellerRole') : role === 'BUYER' ? t('trading.buyerRole') : role
+  const partyLowerLabel = (role: string) => role === 'SELLER' ? t('trading.sellerPartyLower') : role === 'BUYER' ? t('trading.buyerPartyLower') : role.toLowerCase()
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.agreementLabel')}</p>
+      <h1>{t('trading.reviewAgreementTitle')}</h1>
+      {agreement.isPending ? <p>{t('trading.loadingAgreement')}</p> : agreement.error || !row ? <p role="alert">{agreement.error?.message ?? t('trading.agreementNotFound')}</p> : (
+        <>
+          <p className="page-intro">{t('trading.agreementDetailIntro', { version: text(row, 'agreementVersion'), status: tradingStatus(t, text(row, 'status')) })}</p>
+          <section className="data-grid">
+            <article className="data-card">
+              <ProduceImage crop={text(row, 'commodity')} className="transaction-image" />
+              <h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2>
+              <h3>{t('trading.authorizedParties')}</h3>
+              <Contact contact={row.sellerContact as Row} label={t('trading.sellerRole')} />
+              <Contact contact={row.buyerContact as Row} label={t('trading.buyerRole')} />
+              {text(row, 'status') === 'AWAITING_CONFIRMATION' && (
+                <p className="next-action">
+                  {partyRole
+                    ? ownConfirmation
+                      ? t('trading.waitingPartyConfirmation', { party: partyLowerLabel(nextParty) })
+                      : t('trading.yourPartyConfirmationNeeded', { party: partyLowerLabel(partyRole) })
+                    : t('trading.onlyBuyerSellerConfirm')}
+                </p>
+              )}
+            </article>
+            <article className="data-card">
+              <h2>{t('trading.currentTerms')}</h2>
+              <p>{t('trading.quantityAtPricePerUnit', { quantity: text(row, 'negotiatedQuantity'), unit: text(row, 'unit'), price: money(row.negotiatedUnitPrice) })}</p>
+              <p>{t('trading.deliveryDateAddress', { date: text(row, 'deliveryDate'), address: text(row, 'deliveryAddress') })}</p>
+              {Boolean(row.destinationDistrict || row.destinationState) && (
+                <p>{t('market.district')}: {text(row, 'destinationDistrict')}, {text(row, 'destinationState')}</p>
+              )}
+              <p>{t('trading.notesLine', { notes: text(row, 'termsNotes') || t('trading.none') })}</p>
+              <p>{t('trading.produceAmountSeparateTransport', { amount: money(Number(row.negotiatedQuantity) * Number(row.negotiatedUnitPrice)) })}</p>
+              <div>
+                {confirmations.map(item => (
+                  <p key={text(item, 'partyRole')}>
+                    {t('trading.partyConfirmedVersion', { party: roleLabel(text(item, 'partyRole')), version: text(item, 'agreementVersion') })}
+                  </p>
+                ))}
+              </div>
+            </article>
+          </section>
+          {['DRAFT', 'AWAITING_CONFIRMATION'].includes(text(row, 'status')) && (
+            <form className="form-card listing-form" onSubmit={event => { event.preventDefault(); edit.mutate(event.currentTarget) }}>
+              <h2>{t('trading.proposeRevisedTerms')}</h2>
+              <label>{t('trading.quantity')}<input name="negotiatedQuantity" type="number" min="0.001" step="0.001" defaultValue={text(row, 'negotiatedQuantity')} required /></label>
+              <label>{t('trading.producePricePerUnit')}<input name="negotiatedUnitPrice" type="number" min="0.01" step="0.01" defaultValue={text(row, 'negotiatedUnitPrice')} required /></label>
+              <label>{t('trading.deliveryDate')}<input name="deliveryDate" type="date" defaultValue={text(row, 'deliveryDate')} required /></label>
+              <label>{t('trading.deliveryAddress')}<input name="deliveryAddress" maxLength={300} defaultValue={text(row, 'deliveryAddress')} required /></label>
+              <label>{t('market.state')}<input name="destinationState" maxLength={80} defaultValue={text(row, 'destinationState')} placeholder="Andhra Pradesh" /></label>
+              <label>{t('market.district')}<input name="destinationDistrict" maxLength={80} defaultValue={text(row, 'destinationDistrict')} placeholder="Vijayawada" /></label>
+              <label>{t('trading.termsNotes')}<textarea name="termsNotes" maxLength={2000} defaultValue={text(row, 'termsNotes')} /></label>
+              <button className="button button-outline" disabled={edit.isPending}>{t('trading.saveNewVersion')}</button>
+            </form>
+          )}
+          {text(row, 'status') === 'AWAITING_CONFIRMATION' && (
+            <div className="page-actions">
+              <button className="button button-primary" disabled={!partyRole || ownConfirmation || confirm.isPending} onClick={() => confirm.mutate(row)}>
+                {ownConfirmation ? t('trading.versionConfirmed') : t('trading.confirmVersion', { version: text(row, 'agreementVersion') })}
+              </button>
+              <button className="button button-outline" disabled={reject.isPending} onClick={() => reject.mutate()}>{t('trading.rejectAndReleaseReservation')}</button>
+            </div>
+          )}
+          {(edit.error || confirm.error || reject.error) && <p className="form-error" role="alert">{(edit.error || confirm.error || reject.error)?.message}</p>}
+          <h2>{t('trading.termHistory')}</h2>
+          {revisions.data?.map(revision => (
+            <article className="data-card" key={text(revision, 'agreementVersion')}>
+              <strong>{t('trading.versionNumber', { version: text(revision, 'agreementVersion') })}</strong>
+              <p>{t('trading.revisionSummary', { quantity: text(revision, 'negotiatedQuantity'), unit: text(revision, 'unit'), price: money(revision.negotiatedUnitPrice), date: text(revision, 'deliveryDate') })}</p>
+            </article>
+          ))}
+        </>
+      )}
+    </main>
+  )
 }
 
-function Contact({ contact, label }: { contact?: Row; label: string }) { return <p>{label}: {text(contact ?? {}, 'fullName')} · {contact?.phone ? String(contact.phone) : 'No phone number provided'}</p> }
+function Contact({ contact, label }: { contact?: Row; label: string }) {
+  const { t } = useTranslation()
+  return <p>{label}: {text(contact ?? {}, 'fullName')} · {contact?.phone ? String(contact.phone) : t('trading.noPhoneProvided')}</p>
+}
 
 export function OrdersPage() {
+  const { t } = useTranslation()
   const orders = useQuery({ queryKey: ['orders'], queryFn: () => apiRequest<Row[]>('/api/v1/orders') })
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Trading</p><h1>Orders</h1><p className="page-intro">Confirmed produce prices are locked. Transportation charges remain separate.</p>{orders.isPending ? <p>Loading orders…</p> : orders.error ? <p role="alert">{orders.error.message}</p> : orders.data?.length ? <div className="data-grid">{orders.data.map(row => <article className="data-card transaction-card" key={text(row, 'id')}><div className="transaction-card-heading"><ProduceImage crop={text(row, 'commodity')} className="transaction-image"/><div><span className="status-pill">{text(row, 'status')}</span><h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2><p>Order {text(row, 'orderNumber')}</p></div></div><p>{text(row, 'quantity')} {text(row, 'unit')} at {money(row.unitPrice)} per unit</p><p>Produce total: {money(row.produceAmount)}</p><p>Transportation: {row.transportCharge == null ? 'Not agreed' : money(row.transportCharge)} (separate)</p><p>Seller: {text(row, 'sellerName')} · Buyer: {text(row, 'buyerName')}</p><p>Delivery date: {text(row, 'deliveryDate')}</p><Link className="button button-outline" to={`/orders/${text(row, 'id')}`}>Order details</Link></article>)}</div> : <div className="empty-state"><h2>No confirmed orders</h2><p>Orders are created when both parties confirm an agreement.</p></div>}</main>
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.tradingLabel')}</p>
+      <h1>{t('trading.ordersTitle')}</h1>
+      <p className="page-intro">{t('trading.ordersIntro')}</p>
+      {orders.isPending ? <p>{t('trading.loadingOrders')}</p> : orders.error ? <p role="alert">{orders.error.message}</p> : orders.data?.length ? (
+        <div className="data-grid">
+          {orders.data.map(row => (
+            <article className="data-card transaction-card" key={text(row, 'id')}>
+              <div className="transaction-card-heading">
+                <ProduceImage crop={text(row, 'commodity')} className="transaction-image" />
+                <div>
+                  <span className="status-pill">{tradingStatus(t, text(row, 'status'))}</span>
+                  <h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2>
+                  <p>{t('trading.orderNumberLine', { number: text(row, 'orderNumber') })}</p>
+                </div>
+              </div>
+              <p>{t('trading.quantityAtPricePerUnit', { quantity: text(row, 'quantity'), unit: text(row, 'unit'), price: money(row.unitPrice) })}</p>
+              <p>{t('trading.produceTotalLine', { amount: money(row.produceAmount) })}</p>
+              <p>{t('trading.transportationLine', { charge: row.transportCharge == null ? t('trading.notAgreed') : money(row.transportCharge) })}</p>
+              <p>{t('trading.sellerBuyerLine', { seller: text(row, 'sellerName'), buyer: text(row, 'buyerName') })}</p>
+              <p>{t('trading.deliveryDateValue', { date: text(row, 'deliveryDate') })}</p>
+              <Link className="button button-outline" to={`/orders/${text(row, 'id')}`}>{t('trading.orderDetails')}</Link>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <h2>{t('trading.noConfirmedOrders')}</h2>
+          <p>{t('trading.noConfirmedOrdersHint')}</p>
+        </div>
+      )}
+    </main>
+  )
 }
 
 export function OrderDetailPage() {
+  const { t } = useTranslation()
   const { id = '' } = useParams()
   const client = useQueryClient()
   const order = useQuery({ queryKey: ['order', id], queryFn: () => apiRequest<Row>(`/api/v1/orders/${id}`) })
   const cancel = useMutation({ mutationFn: () => apiRequest<Row>(`/api/v1/orders/${id}/cancel`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['orders'] }); void client.invalidateQueries({ queryKey: ['order', id] }) } })
   const row = order.data
-  return <main className="app-page"><p className="eyebrow eyebrow-muted"><span /> Order</p><h1>Order details</h1>{order.isPending ? <p>Loading order…</p> : order.error || !row ? <p role="alert">{order.error?.message ?? 'Order not found'}</p> : <><section className="data-grid"><article className="data-card"><ProduceImage crop={text(row, 'commodity')} className="transaction-image"/><span className="status-pill">{text(row, 'status')}</span><h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2><p>Order {text(row, 'orderNumber')} · {text(row, 'quantity')} {text(row, 'unit')}</p><p>Confirmed produce price: {money(row.unitPrice)} per unit</p><p>Produce total: {money(row.produceAmount)}</p><p>Transportation charge: {row.transportCharge == null ? 'Not negotiated' : money(row.transportCharge)} (separate)</p><p>Delivery: {text(row, 'deliveryDate')} · {text(row, 'deliveryAddress')}</p></article><article className="data-card"><h2>Participants</h2><Contact label="Seller" contact={row.sellerContact as Row} /><Contact label="Buyer" contact={row.buyerContact as Row} /></article></section><h2>Order progress</h2>{(row.history as Row[] | undefined)?.length ? <ol className="order-timeline">{(row.history as Row[]).map((event, index) => <li key={`${text(event, 'toStatus')}-${index}`}><span className="timeline-state">{text(event, 'toStatus')}</span><time>{text(event, 'changedAt')}</time><p>{text(event, 'reason')}</p></li>)}</ol> : <p>No recorded order status changes yet.</p>}{['CONFIRMED', 'TRANSPORT_PENDING'].includes(text(row, 'status')) && <div className="page-actions"><button className="button button-outline" disabled={cancel.isPending} onClick={() => cancel.mutate()}>Request mutual pre-pickup cancellation</button>{cancel.isSuccess && <span role="status">{cancel.data?.cancellationPending ? 'Waiting for the other party’s consent.' : 'Order cancelled and eligible inventory returned.'}</span>}</div>}{cancel.error && <p className="form-error" role="alert">{cancel.error.message}</p>}</>}</main>
+  return (
+    <main className="app-page">
+      <p className="eyebrow eyebrow-muted"><span /> {t('trading.orderLabel')}</p>
+      <h1>{t('trading.orderDetailsTitle')}</h1>
+      {order.isPending ? <p>{t('trading.loadingOrder')}</p> : order.error || !row ? <p role="alert">{order.error?.message ?? t('trading.orderNotFound')}</p> : (
+        <>
+          <section className="data-grid">
+            <article className="data-card">
+              <ProduceImage crop={text(row, 'commodity')} className="transaction-image" />
+              <span className="status-pill">{tradingStatus(t, text(row, 'status'))}</span>
+              <h2>{text(row, 'listingTitle') || text(row, 'commodity')}</h2>
+              <p>{t('trading.orderQuantitySummary', { number: text(row, 'orderNumber'), quantity: text(row, 'quantity'), unit: text(row, 'unit') })}</p>
+              <p>{t('trading.confirmedProducePrice', { amount: money(row.unitPrice) })}</p>
+              <p>{t('trading.produceTotalLine', { amount: money(row.produceAmount) })}</p>
+              <p>{t('trading.transportationChargeLine', { charge: row.transportCharge == null ? t('trading.notNegotiated') : money(row.transportCharge) })}</p>
+              <p>{t('trading.deliveryDateAddress', { date: text(row, 'deliveryDate'), address: text(row, 'deliveryAddress') })}</p>
+              {Boolean(row.destinationDistrict || row.destinationState) && (
+                <p>{t('market.district')}: {text(row, 'destinationDistrict')}, {text(row, 'destinationState')}</p>
+              )}
+            </article>
+            <article className="data-card">
+              <h2>{t('trading.participants')}</h2>
+              <Contact label={t('trading.sellerRole')} contact={row.sellerContact as Row} />
+              <Contact label={t('trading.buyerRole')} contact={row.buyerContact as Row} />
+            </article>
+          </section>
+          {text(row, 'status') !== 'CANCELLED' && (
+            <div className="page-actions">
+              <Link className="button button-primary" to="/transport">{t('trading.arrangeOrTrackTransport')}</Link>
+            </div>
+          )}
+          <OrderFinancialSummaryCard orderId={id} />
+          <h2>{t('trading.orderProgress')}</h2>
+          {(row.history as Row[] | undefined)?.length ? (
+            <ol className="order-timeline">
+              {(row.history as Row[]).map((event, index) => (
+                <li key={`${text(event, 'toStatus')}-${index}`}>
+                  <span className="timeline-state">{tradingStatus(t, text(event, 'toStatus'))}</span>
+                  <time>{text(event, 'changedAt')}</time>
+                  <p>{text(event, 'reason')}</p>
+                </li>
+              ))}
+            </ol>
+          ) : <p>{t('trading.noOrderHistory')}</p>}
+          {['CONFIRMED', 'TRANSPORT_PENDING'].includes(text(row, 'status')) && (
+            <div className="page-actions">
+              <button className="button button-outline" disabled={cancel.isPending} onClick={() => cancel.mutate()}>{t('trading.requestMutualCancellation')}</button>
+              {cancel.isSuccess && (
+                <span role="status">
+                  {cancel.data?.cancellationPending ? t('trading.waitingOtherPartyConsent') : t('trading.orderCancelledInventoryReturned')}
+                </span>
+              )}
+            </div>
+          )}
+          {cancel.error && <p className="form-error" role="alert">{cancel.error.message}</p>}
+        </>
+      )}
+    </main>
+  )
 }

@@ -20,4 +20,23 @@ describe('locale resources', () => {
     expect(te.dashboard.paymentsDue).toBe('చెల్లించాల్సిన చెల్లింపులు')
     expect(hi.dashboard.paymentsDue).toBe('देय भुगतान')
   })
+
+  it('provides clean trading, transport and shipment translations across all languages', () => {
+    expect(en.trading.arrangeOrTrackTransport).toBe('Arrange or track transport')
+    expect(hi.trading.arrangeOrTrackTransport).toBe('परिवहन तय करें या ट्रैक करें')
+    expect(te.trading.arrangeOrTrackTransport).toBe('రవాణా ఏర్పాటు చేయండి లేదా ట్రాక్ చేయండి')
+
+    expect(en.transport.servesPickupAndDestination).toBe('Serves pickup & destination')
+    expect(hi.transport.servesPickupAndDestination).toBe('पिकअप और गंतव्य दोनों में सेवा')
+    expect(te.transport.servesPickupAndDestination).toBe('పికప్ మరియు గమ్యం రెండింటికీ సేవ')
+
+    expect(en.shipment.checkpointsTitle).toBe('Verification checkpoints')
+    expect(hi.shipment.checkpointsTitle).toBe('सत्यापन चरण')
+    expect(te.shipment.checkpointsTitle).toBe('ధృవీకరణ దశలు')
+
+    for (const section of ['trading', 'transport', 'shipment'] as const) {
+      expect(JSON.stringify(hi[section])).not.toContain('??')
+      expect(JSON.stringify(te[section])).not.toContain('??')
+    }
+  })
 })
