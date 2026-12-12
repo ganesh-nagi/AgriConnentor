@@ -1,0 +1,9 @@
+# Copy to $HOME\.cloudflared\agriconnentor-config.yml and replace <TUNNEL_ID> and <USER>.
+# Never commit the credentials JSON file or real tunnel credentials.
+tunnel: <TUNNEL_ID>
+credentials-file: C:\Users\<USER>\.cloudflared\<TUNNEL_ID>.json
+
+ingress:
+  - hostname: agriconnentor-origin.vantagewave.in
+    service: http://127.0.0.1:8080
+  - service: http_status:404

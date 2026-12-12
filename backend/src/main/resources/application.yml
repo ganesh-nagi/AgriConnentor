@@ -23,6 +23,7 @@ spring:
       fail-on-unknown-properties: true
 
 server:
+  forward-headers-strategy: native
   servlet:
     session:
       cookie:
