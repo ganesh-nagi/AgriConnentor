@@ -48,6 +48,7 @@ export function ListingOffersPage() {
   const { t } = useTranslation()
   const { id = '' } = useParams()
   const client = useQueryClient()
+  const navigate = useNavigate()
   const [sortBy, setSortBy] = useState<OfferSortOption>('revenueDesc')
   const listing = useQuery({ queryKey: ['listing-detail', id], queryFn: () => apiRequest<Row>(`/api/v1/listings/${id}`), enabled: Boolean(id) })
   const offers = useQuery({ queryKey: ['listing-offers', id], queryFn: () => apiRequest<Row[]>(`/api/v1/listings/${id}/offers`) })
@@ -56,6 +57,13 @@ export function ListingOffersPage() {
     onSuccess: () => { void client.invalidateQueries({ queryKey: ['listing-offers', id] }); void client.invalidateQueries({ queryKey: ['listing-detail', id] }) },
   })
   const decline = useMutation({ mutationFn: (offerId: string) => apiRequest(`/api/v1/offers/${offerId}/decline`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['listing-offers', id] }) } })
+  const negotiate = useMutation({
+    mutationFn: (offerId: string) => apiRequest<Row>(`/api/v1/offers/${offerId}/agreements`, { method: 'POST' }),
+    onSuccess: result => {
+      void client.invalidateQueries({ queryKey: ['agreements'] })
+      navigate(`/agreements/${text(result, 'id')}`)
+    },
+  })
   const candidates: OfferCandidate[] = (offers.data ?? []).map(row => ({
     id: String(row.id ?? ''),
     buyerName: text(row, 'buyerName'),
@@ -101,7 +109,12 @@ export function ListingOffersPage() {
                   <button type="button" className="button button-outline" onClick={() => decline.mutate(text(row, 'id'))}>{t('trading.decline')}</button>
                 </form>
               )}
-              {(shortlist.error || decline.error) && <p className="form-error" role="alert">{(shortlist.error || decline.error)?.message}</p>}
+              {['RESERVED', 'ACCEPTED_FOR_AGREEMENT'].includes(text(row, 'status')) && (
+                <button type="button" className="button button-primary" disabled={negotiate.isPending} onClick={() => negotiate.mutate(text(row, 'id'))}>
+                  {t('trading.startPhoneNegotiation')}
+                </button>
+              )}
+              {(shortlist.error || decline.error || negotiate.error) && <p className="form-error" role="alert">{(shortlist.error || decline.error || negotiate.error)?.message}</p>}
             </article>
           ))}
         </div>
@@ -229,9 +242,9 @@ export function AgreementDetailPage() {
   const revisions = useQuery({ queryKey: ['agreement-revisions', id], queryFn: () => apiRequest<Row[]>(`/api/v1/agreements/${id}/revisions`) })
   const session = useQuery({ queryKey: ['session'], queryFn: getCurrentUser, retry: false })
   const navigate = useNavigate()
-  const edit = useMutation({ mutationFn: (form: HTMLFormElement) => { const values: Record<string, unknown> = Object.fromEntries(new FormData(form).entries()); values.negotiatedQuantity = Number(values.negotiatedQuantity); values.negotiatedUnitPrice = Number(values.negotiatedUnitPrice); return apiRequest(`/api/v1/agreements/${id}`, { method: 'PUT', body: JSON.stringify(values) }) }, onSuccess: () => { void client.invalidateQueries({ queryKey: ['agreement', id] }); void client.invalidateQueries({ queryKey: ['agreement-revisions', id] }) } })
+  const edit = useMutation({ mutationFn: (form: HTMLFormElement) => { const values: Record<string, unknown> = Object.fromEntries(new FormData(form).entries()); values.negotiatedQuantity = Number(values.negotiatedQuantity); values.negotiatedUnitPrice = Number(values.negotiatedUnitPrice); return apiRequest(`/api/v1/agreements/${id}`, { method: 'PUT', body: JSON.stringify(values) }) }, onSuccess: () => { void client.invalidateQueries({ queryKey: ['agreement', id] }); void client.invalidateQueries({ queryKey: ['agreement-revisions', id] }); void client.invalidateQueries({ queryKey: ['agreements'] }) } })
   const confirm = useMutation({ mutationFn: (row: Row) => apiRequest<Row>(`/api/v1/agreements/${id}/confirm`, { method: 'POST', body: JSON.stringify({ agreementVersion: Number(row.agreementVersion), allocatedQuantity: Number(row.negotiatedQuantity) }) }), onSuccess: result => { void client.invalidateQueries({ queryKey: ['agreement', id] }); void client.invalidateQueries({ queryKey: ['agreements'] }); if (result.order) { void client.invalidateQueries({ queryKey: ['orders'] }); navigate(`/orders/${text(result.order as Row, 'id')}`) } } })
-  const reject = useMutation({ mutationFn: () => apiRequest(`/api/v1/agreements/${id}/reject`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['agreement', id] }) } })
+  const reject = useMutation({ mutationFn: () => apiRequest(`/api/v1/agreements/${id}/reject`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['agreement', id] }); void client.invalidateQueries({ queryKey: ['agreements'] }) } })
   const row = agreement.data
   const currentUser = session.data as Row | null
   const partyRole = String(currentUser?.id ?? '') === text(row ?? {}, 'sellerId') ? 'SELLER' : String(currentUser?.id ?? '') === text(row ?? {}, 'buyerId') ? 'BUYER' : ''
@@ -283,7 +296,7 @@ export function AgreementDetailPage() {
             </article>
           </section>
           {['DRAFT', 'AWAITING_CONFIRMATION'].includes(text(row, 'status')) && (
-            <form className="form-card listing-form" onSubmit={event => { event.preventDefault(); edit.mutate(event.currentTarget) }}>
+            <form key={`${id}-${text(row, 'agreementVersion')}`} className="form-card listing-form" onSubmit={event => { event.preventDefault(); edit.mutate(event.currentTarget) }}>
               <h2>{t('trading.proposeRevisedTerms')}</h2>
               <label>{t('trading.quantity')}<input name="negotiatedQuantity" type="number" min="0.001" step="0.001" defaultValue={text(row, 'negotiatedQuantity')} required /></label>
               <label>{t('trading.producePricePerUnit')}<input name="negotiatedUnitPrice" type="number" min="0.01" step="0.01" defaultValue={text(row, 'negotiatedUnitPrice')} required /></label>
@@ -301,6 +314,11 @@ export function AgreementDetailPage() {
                 {ownConfirmation ? t('trading.versionConfirmed') : t('trading.confirmVersion', { version: text(row, 'agreementVersion') })}
               </button>
               <button className="button button-outline" disabled={reject.isPending} onClick={() => reject.mutate()}>{t('trading.rejectAndReleaseReservation')}</button>
+            </div>
+          )}
+          {text(row, 'status') === 'CONFIRMED' && (
+            <div className="page-actions">
+              <Link className="button button-primary" to="/orders">{t('dashboard.viewOrders')}</Link>
             </div>
           )}
           {(edit.error || confirm.error || reject.error) && <p className="form-error" role="alert">{(edit.error || confirm.error || reject.error)?.message}</p>}
@@ -366,8 +384,16 @@ export function OrderDetailPage() {
   const { id = '' } = useParams()
   const client = useQueryClient()
   const order = useQuery({ queryKey: ['order', id], queryFn: () => apiRequest<Row>(`/api/v1/orders/${id}`) })
+  const assignments = useQuery({ queryKey: ['order-transport-assignments', id], queryFn: () => apiRequest<Row[]>(`/api/v1/orders/${id}/transport-assignments`), enabled: Boolean(id) })
+  const session = useQuery({ queryKey: ['session'], queryFn: getCurrentUser, retry: false })
   const cancel = useMutation({ mutationFn: () => apiRequest<Row>(`/api/v1/orders/${id}/cancel`, { method: 'POST' }), onSuccess: () => { void client.invalidateQueries({ queryKey: ['orders'] }); void client.invalidateQueries({ queryKey: ['order', id] }) } })
   const row = order.data
+  const currentUser = session.data as Row | null
+  const isBuyer = Boolean(row?.buyerId != null && currentUser?.id != null && String(currentUser.id) === text(row, 'buyerId'))
+  const assignmentRows = Array.isArray(assignments.data) ? assignments.data : []
+  const buyerFreightToApprove = isBuyer
+    ? assignmentRows.filter(item => text(item, 'status') === 'PROPOSED' && text(item, 'payerParty') === 'BUYER' && !item.buyerFreightApprovedAt)
+    : []
   return (
     <main className="app-page">
       <p className="eyebrow eyebrow-muted"><span /> {t('trading.orderLabel')}</p>
@@ -394,9 +420,26 @@ export function OrderDetailPage() {
               <Contact label={t('trading.buyerRole')} contact={row.buyerContact as Row} />
             </article>
           </section>
-          {text(row, 'status') !== 'CANCELLED' && (
+          {(text(row, 'status') !== 'CANCELLED' || assignmentRows.length > 0) && (
             <div className="page-actions">
-              <Link className="button button-primary" to="/transport">{t('trading.arrangeOrTrackTransport')}</Link>
+              {buyerFreightToApprove.map(item => (
+                <Link className="button button-primary" key={`approve-${text(item, 'id')}`} to={`/shipments/${text(item, 'shipmentId')}`}>
+                  {t('shipment.approveFreight', { charge: money(item.agreedCharge) })}
+                </Link>
+              ))}
+              {assignmentRows.map(item => (
+                <Link className="button button-outline" key={text(item, 'id')} to={`/shipments/${text(item, 'shipmentId')}`}>
+                  {t('transport.shipmentLinkLabel', {
+                    id: text(item, 'shipmentId'),
+                    status: t(`shipment.statuses.${text(item, 'shipmentStatus')}`, {
+                      defaultValue: text(item, 'shipmentStatus').toLowerCase().replaceAll('_', ' '),
+                    }),
+                  })}
+                </Link>
+              ))}
+              {text(row, 'status') !== 'CANCELLED' && (
+                <Link className="button button-primary" to="/transport">{t('trading.arrangeOrTrackTransport')}</Link>
+              )}
             </div>
           )}
           <OrderFinancialSummaryCard orderId={id} />

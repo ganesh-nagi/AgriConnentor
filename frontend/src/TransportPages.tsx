@@ -168,7 +168,7 @@ function TransporterWorkspace() {
                 <Link className="button button-outline" to={`/shipments/${value(assignment, 'shipmentId')}`}>{t('transport.openShipment')}</Link>
                 <form className="inline-otp" onSubmit={event => { event.preventDefault(); const code = String(new FormData(event.currentTarget).get('code')); accept.mutate({ id: value(assignment, 'id'), code }) }}>
                   <label>{t('transport.sellerOtpLabel')}<input name="code" inputMode="numeric" pattern="[0-9]{4,8}" required /></label>
-                  <button className="button button-primary">{t('transport.acceptWithOtp')}</button>
+                  <button className="button button-primary" disabled={accept.isPending || (assignment.payerParty === 'BUYER' && !assignment.buyerFreightApprovedAt)}>{t('transport.acceptWithOtp')}</button>
                   <button type="button" className="button button-outline" onClick={() => reject.mutate(value(assignment, 'id'))}>{t('transport.reject')}</button>
                 </form>
               </article>
@@ -216,7 +216,32 @@ function SellerTransportWorkspace() {
   const selected = orders.data?.find(order => value(order, 'id') === orderId)
   const transporters = useApiQuery<Row[]>('transporter-search', `/api/v1/transporters/search?orderId=${orderId}`, Boolean(orderId))
   const [selectedVehicle, setSelectedVehicle] = useState<Row | undefined>()
-  const proposal = useMutation({ mutationFn: (body: Row) => apiRequest<Row>(`/api/v1/orders/${orderId}/transport-assignment`, { method: 'POST', body: JSON.stringify(body) }), onSuccess: () => { client.invalidateQueries({ queryKey: ['orders'] }); transporters.refetch(); setSelectedVehicle(undefined) } })
+  const proposal = useMutation({
+    mutationFn: (body: Row) => {
+      const toIso = (raw: unknown, label: string) => {
+        const text = String(raw ?? '').trim()
+        const parsed = Date.parse(text)
+        if (!text || !Number.isFinite(parsed)) {
+          throw new Error(`Invalid ${label} date`)
+        }
+        return new Date(parsed).toISOString()
+      }
+      const payload: Row = {
+        ...body,
+        expectedPickupAt: toIso(body.expectedPickupAt, 'expected pickup'),
+        expectedDeliveryAt: toIso(body.expectedDeliveryAt, 'expected delivery'),
+      }
+      return apiRequest<Row>(`/api/v1/orders/${orderId}/transport-assignment`, { method: 'POST', body: JSON.stringify(payload) })
+    },
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['orders'] })
+      void client.invalidateQueries({ queryKey: ['transport-orders'] })
+      void client.invalidateQueries({ queryKey: [`transport-history-${orderId}`] })
+      void client.invalidateQueries({ queryKey: ['dashboard-metrics'] })
+      void transporters.refetch()
+      setSelectedVehicle(undefined)
+    },
+  })
   return (
     <Frame title={t('transport.sellerTitle')} intro={t('transport.sellerIntro')}>
       <section className="filter-bar">
@@ -264,7 +289,7 @@ function SellerTransportWorkspace() {
         <section key={`${orderId}-${value(selectedVehicle, 'vehicleId')}`} className="form-card transport-proposal">
           <h2>{t('transport.proposalHeading', { orderNumber: value(selected, 'orderNumber') })}</h2>
           <p>{t('transport.proposalFreightSeparate', { amount: money(selected.produceAmount) })}</p>
-          <form className="transport-form" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); proposal.mutate({ transporterUserId: Number(selectedVehicle.transporterUserId), vehicleId: Number(selectedVehicle.vehicleId), cargoQuantity: Number(selected.quantity), unit: value(selected, 'unit'), pickupAddress: data.get('pickupAddress'), deliveryAddress: data.get('deliveryAddress'), pickupLatitude: data.get('pickupLatitude') ? Number(data.get('pickupLatitude')) : null, pickupLongitude: data.get('pickupLongitude') ? Number(data.get('pickupLongitude')) : null, deliveryLatitude: data.get('deliveryLatitude') ? Number(data.get('deliveryLatitude')) : null, deliveryLongitude: data.get('deliveryLongitude') ? Number(data.get('deliveryLongitude')) : null, expectedPickupAt: new Date(String(data.get('expectedPickupAt'))).toISOString(), expectedDeliveryAt: new Date(String(data.get('expectedDeliveryAt'))).toISOString(), agreedCharge: Number(data.get('agreedCharge')), payerParty: data.get('payerParty') }) }}>
+          <form className="transport-form" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); proposal.mutate({ transporterUserId: Number(selectedVehicle.transporterUserId), vehicleId: Number(selectedVehicle.vehicleId), cargoQuantity: Number(selected.quantity), unit: value(selected, 'unit'), pickupAddress: data.get('pickupAddress'), deliveryAddress: data.get('deliveryAddress'), pickupLatitude: data.get('pickupLatitude') ? Number(data.get('pickupLatitude')) : null, pickupLongitude: data.get('pickupLongitude') ? Number(data.get('pickupLongitude')) : null, deliveryLatitude: data.get('deliveryLatitude') ? Number(data.get('deliveryLatitude')) : null, deliveryLongitude: data.get('deliveryLongitude') ? Number(data.get('deliveryLongitude')) : null, expectedPickupAt: String(data.get('expectedPickupAt') ?? ''), expectedDeliveryAt: String(data.get('expectedDeliveryAt') ?? ''), agreedCharge: Number(data.get('agreedCharge')), payerParty: data.get('payerParty') }) }}>
             <label>{t('transport.pickupAddress')}<input name="pickupAddress" required defaultValue={value(selected, 'pickupAddress') || t('transport.defaultPickupAddress')} maxLength={300} /></label>
             <label>{t('transport.deliveryAddress')}<input name="deliveryAddress" required defaultValue={value(selected, 'deliveryAddress')} maxLength={300} /></label>
             <label>{t('transport.pickupLatitude')}<input name="pickupLatitude" type="number" min="-90" max="90" step="0.000001" defaultValue={selected.pickupLatitude != null ? String(selected.pickupLatitude) : ''} placeholder={t('transport.latitudePlaceholder')} /></label>
@@ -346,20 +371,33 @@ export function ShipmentPage() {
   const seller = Boolean(user?.roles.includes('SELLER') && String(shipment.data?.seller_id) === String(user.id))
   const buyer = Boolean(user?.roles.includes('BUYER') && String(shipment.data?.buyer_id) === String(user.id))
   const [issuedCode, setIssuedCode] = useState('')
+  const [otpCode, setOtpCode] = useState('')
   const [gpsMessage, setGpsMessage] = useState('')
   const [watchingShipment, setWatchingShipment] = useState('')
   const [simulationStep, setSimulationStep] = useState(0)
   const issue = useMutation({ mutationFn: (stage: string) => apiRequest<Row>(`/api/v1/shipments/${id}/otp/issue`, { method: 'POST', body: JSON.stringify({ stage }) }), onSuccess: data => setIssuedCode(String(data.code)) })
-  const verify = useMutation({ mutationFn: ({ stage, code }: { stage: string; code: string }) => apiRequest<Row>(`/api/v1/shipments/${id}/otp/verify`, { method: 'POST', body: JSON.stringify({ stage, code }) }), onSuccess: () => { setIssuedCode(''); client.invalidateQueries({ queryKey: [`shipment-${id}`] }); client.invalidateQueries({ queryKey: [`shipment-locations-${id}`] }) } })
+  const verify = useMutation({ mutationFn: ({ stage, code }: { stage: string; code: string }) => apiRequest<Row>(`/api/v1/shipments/${id}/otp/verify`, { method: 'POST', body: JSON.stringify({ stage, code }) }), onSuccess: () => { setIssuedCode(''); setOtpCode(''); void client.invalidateQueries({ queryKey: [`shipment-${id}`] }); void client.invalidateQueries({ queryKey: [`shipment-locations-${id}`] }) } })
   const transit = useMutation({ mutationFn: () => apiRequest(`/api/v1/shipments/${id}/transit`, { method: 'POST', body: '{}' }), onSuccess: () => client.invalidateQueries({ queryKey: [`shipment-${id}`] }) })
   const simulate = useMutation({ mutationFn: (step: number) => { const start = { lat: Number(shipment.data?.pickupLatitude), lng: Number(shipment.data?.pickupLongitude) }, end = { lat: Number(shipment.data?.destinationLatitude), lng: Number(shipment.data?.destinationLongitude) }; const progress = step / 4; return apiRequest(`/api/v1/shipments/${id}/simulate-location`, { method: 'POST', body: JSON.stringify({ latitude: start.lat + (end.lat - start.lat) * progress, longitude: start.lng + (end.lng - start.lng) * progress, accuracyM: 25, observedAt: new Date().toISOString() }) }) }, onSuccess: () => client.invalidateQueries({ queryKey: [`shipment-locations-${id}`] }) })
-  const approval = useMutation({ mutationFn: (a: Row) => apiRequest(`/api/v1/transport-assignments/${value(a, 'assignmentId')}/buyer-freight-approval`, { method: 'POST', body: JSON.stringify({ approvedAmount: Number(a.agreedCharge) }) }), onSuccess: () => client.invalidateQueries({ queryKey: [`shipment-${id}`] }) })
+  const approval = useMutation({
+    mutationFn: (a: Row) => apiRequest(`/api/v1/transport-assignments/${value(a, 'assignmentId')}/buyer-freight-approval`, { method: 'POST', body: JSON.stringify({ approvedAmount: Number(a.agreedCharge) }) }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: [`shipment-${id}`] })
+      void client.invalidateQueries({ queryKey: ['orders'] })
+      void client.invalidateQueries({ queryKey: ['transport-orders'] })
+      void client.invalidateQueries({ queryKey: ['payment-obligations'] })
+      void client.invalidateQueries({ queryKey: ['financial-summary'] })
+      void client.invalidateQueries({ queryKey: ['dashboard-metrics'] })
+    },
+  })
   const location = positions.data?.current as Row | undefined
   const start = { lat: Number(shipment.data?.pickupLatitude), lng: Number(shipment.data?.pickupLongitude) }
   const destination = { lat: Number(shipment.data?.destinationLatitude), lng: Number(shipment.data?.destinationLongitude) }
   const tracking = Boolean(positions.data?.trackingActive)
   const watching = watchingShipment === id
-  const canMap = location && Number.isFinite(Number(location.latitude))
+  const canMap = Boolean(location && location.latitude != null && location.longitude != null && Number.isFinite(Number(location.latitude)) && Number.isFinite(Number(location.longitude)))
+  const shipmentStatus = value(shipment.data, 'status')
+  const defaultVerifyStage = shipmentStatus === 'ASSIGNED' ? 'PICKUP' : shipmentStatus === 'IN_TRANSIT' ? 'DELIVERY' : 'TRANSPORTER_ASSIGNMENT'
   useEffect(() => {
     if (!watching || !tracking || !navigator.geolocation) return
     const watchId = navigator.geolocation.watchPosition(position => {
@@ -382,8 +420,8 @@ export function ShipmentPage() {
             <p>{t('shipment.vehicleSummary', { vehicleType: vehicleTypeLabel(t, value(shipment.data, 'vehicleType', '')), registrationNumber: value(shipment.data, 'registrationNumber', '') })}</p>
             <p>{t('shipment.freightPaidBy', { charge: money(shipment.data.agreedCharge), payer: payerLabel(t, value(shipment.data, 'payerParty')) })}</p>
           </div>
-          {buyer && shipment.data.payerParty === 'BUYER' && !shipment.data.buyerFreightApprovedAt && (
-            <button className="button button-primary" onClick={() => approval.mutate(shipment.data!)}>
+          {buyer && shipmentStatus === 'PENDING' && shipment.data.payerParty === 'BUYER' && !shipment.data.buyerFreightApprovedAt && (
+            <button className="button button-primary" disabled={approval.isPending} onClick={() => approval.mutate(shipment.data!)}>
               {t('shipment.approveFreight', { charge: money(shipment.data.agreedCharge) })}
             </button>
           )}
@@ -414,18 +452,20 @@ export function ShipmentPage() {
             )}
             {isTransporter && (
               <>
-                <form className="inline-otp" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); verify.mutate({ stage: String(data.get('stage')), code: String(data.get('code')) }) }}>
-                  <label>
-                    {t('shipment.checkpoint')}
-                    <select name="stage">
-                      <option value="TRANSPORTER_ASSIGNMENT">{t('shipment.checkpoints.TRANSPORTER_ASSIGNMENT')}</option>
-                      <option value="PICKUP">{t('shipment.checkpoints.PICKUP')}</option>
-                      <option value="DELIVERY">{t('shipment.checkpoints.DELIVERY')}</option>
-                    </select>
-                  </label>
-                  <label>{t('shipment.code')}<input name="code" inputMode="numeric" pattern="[0-9]{4,8}" required /></label>
-                  <button className="button button-primary">{t('shipment.verifyCode')}</button>
-                </form>
+                {!['DELIVERED', 'CANCELLED'].includes(shipmentStatus) && (
+                  <form className="inline-otp" onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); verify.mutate({ stage: String(data.get('stage')), code: otpCode }) }}>
+                    <label>
+                      {t('shipment.checkpoint')}
+                      <select key={shipmentStatus} name="stage" defaultValue={defaultVerifyStage}>
+                        <option value="TRANSPORTER_ASSIGNMENT">{t('shipment.checkpoints.TRANSPORTER_ASSIGNMENT')}</option>
+                        <option value="PICKUP">{t('shipment.checkpoints.PICKUP')}</option>
+                        <option value="DELIVERY">{t('shipment.checkpoints.DELIVERY')}</option>
+                      </select>
+                    </label>
+                    <label>{t('shipment.code')}<input name="code" inputMode="numeric" pattern="[0-9]{4,8}" required value={otpCode} onChange={event => setOtpCode(event.target.value)} /></label>
+                    <button className="button button-primary" disabled={verify.isPending}>{t('shipment.verifyCode')}</button>
+                  </form>
+                )}
                 {value(shipment.data, 'status') === 'PICKED_UP' && <button className="button button-outline" onClick={() => transit.mutate()}>{t('shipment.startTransit')}</button>}
                 {tracking && (
                   <button className="button button-primary" onClick={() => { if (!navigator.geolocation) { setGpsMessage(t('shipment.gpsUnsupported')); return } setWatchingShipment(watching ? '' : id) }}>
@@ -445,7 +485,7 @@ export function ShipmentPage() {
           </section>
           <section className="transport-section">
             <h2>{t('shipment.liveMapTitle')}</h2>
-            {canMap ? (
+            {canMap && location ? (
               <TrackingMap
                 current={[Number(location.latitude), Number(location.longitude)]}
                 pickup={Number.isFinite(start.lat) ? [start.lat, start.lng] : undefined}
@@ -457,7 +497,7 @@ export function ShipmentPage() {
                 <p>{t('shipment.noLocationHint')}</p>
               </div>
             )}
-            {location && (
+            {canMap && location && (
               <p className="location-meta">
                 <span className={`status-pill ${location.source === 'SIMULATED' ? 'status-simulated' : ''}`}>
                   {location.source === 'SIMULATED' ? t('shipment.sourceSimulated') : t('shipment.sourceDevice')}

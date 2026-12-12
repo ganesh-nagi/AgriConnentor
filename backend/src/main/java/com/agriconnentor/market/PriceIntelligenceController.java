@@ -27,8 +27,12 @@ public class PriceIntelligenceController {
         Map<String,Object> ref=candidates.getFirst();BigDecimal ask=(BigDecimal)listing.get("asking_price"),modal=(BigDecimal)ref.get("modalPrice");BigDecimal difference=ask.subtract(modal).setScale(2,RoundingMode.HALF_UP);BigDecimal percent=modal.signum()==0?null:difference.multiply(BigDecimal.valueOf(100)).divide(modal,2,RoundingMode.HALF_UP);
         Long currentReference=jdbc.query("select market_price_record_id from listing_market_references where listing_id=? and is_current=true",(rs,n)->rs.getLong(1),listingId).stream().findFirst().orElse(null);
         if(currentReference==null||currentReference.longValue()!=((Number)ref.get("id")).longValue()){
-            jdbc.update("update listing_market_references set is_current=false where listing_id=? and is_current=true",listingId);
-            jdbc.update("insert into listing_market_references(listing_id,market_price_record_id,comparison_context,comparable) values (?,?,jsonb_build_object('commodityId',?,'variety',?,'grade',?,'unit',?,'state',?,'district',?,'observationDate',CAST(? AS date),'market',?),true)",listingId,ref.get("id"),listing.get("commodity_id"),listing.get("variety"),listing.get("grade"),listing.get("unit"),listing.get("pickup_state"),listing.get("pickup_district"),ref.get("observationDate"),ref.get("market"));
+            jdbc.queryForObject("select pg_advisory_xact_lock(?)",Object.class,71000000L+listingId);
+            currentReference=jdbc.query("select market_price_record_id from listing_market_references where listing_id=? and is_current=true",(rs,n)->rs.getLong(1),listingId).stream().findFirst().orElse(null);
+            if(currentReference==null||currentReference.longValue()!=((Number)ref.get("id")).longValue()){
+                jdbc.update("update listing_market_references set is_current=false where listing_id=? and is_current=true",listingId);
+                jdbc.update("insert into listing_market_references(listing_id,market_price_record_id,comparison_context,comparable) values (?,?,jsonb_build_object('commodityId',?,'variety',?,'grade',?,'unit',?,'state',?,'district',?,'observationDate',CAST(? AS date),'market',?),true)",listingId,ref.get("id"),listing.get("commodity_id"),listing.get("variety"),listing.get("grade"),listing.get("unit"),listing.get("pickup_state"),listing.get("pickup_district"),ref.get("observationDate"),ref.get("market"));
+            }
         }
         var response=new LinkedHashMap<String,Object>();response.put("comparable",true);response.put("stale",false);response.put("reference",ref);response.put("farmerAskingPrice",ask);response.put("difference",difference);response.put("percentageDifference",percent);response.put("belowMarketWarning",ask.compareTo(modal)<0);response.put("suggestedAskingPrice",modal);return response;
     }
@@ -45,7 +49,28 @@ public class PriceIntelligenceController {
         jdbc.update("update farmer_price_alerts set acknowledged_at=coalesce(acknowledged_at,now()) where id=?",id);
         return Map.of("id",id,"listingId",listing,"previousAskingPrice",previous,"newAskingPrice",suggestion,"updatedByFarmer",true);
     }
-    @GetMapping("/notifications") List<Map<String,Object>> notifications(Authentication auth){return jdbc.queryForList("select id,kind,kind \"type\",title,message,message \"body\",reference_type \"referenceType\",source_event_id \"referenceId\",case reference_type when 'OFFER' then '/offers?offerId='||source_event_id when 'AGREEMENT' then '/agreements/'||source_event_id when 'ORDER' then '/orders/'||source_event_id when 'TRANSPORT_ASSIGNMENT' then '/transport?assignmentId='||source_event_id when 'SHIPMENT' then '/transport?shipmentId='||source_event_id when 'PAYMENT' then '/payments?transactionId='||source_event_id when 'PRICE_ALERT' then '/alerts' else '/notifications' end \"href\",created_at \"createdAt\",read_at \"readAt\",count(*) filter(where read_at is null) over() \"unreadCount\" from notifications where user_id=? order by created_at desc limit 100",userId(auth));}
+    @GetMapping("/notifications") List<Map<String,Object>> notifications(Authentication auth){
+        return jdbc.queryForList("""
+            select n.id,n.kind,n.kind "type",n.title,n.message,n.message "body",
+                   n.reference_type "referenceType",n.source_event_id "referenceId",
+                   case n.reference_type
+                     when 'OFFER' then case when off.buyer_id = n.user_id then '/offers?offerId='||n.source_event_id when off.listing_id is not null then '/listings/'||off.listing_id||'/offers' else '/offers?offerId='||n.source_event_id end
+                     when 'AGREEMENT' then '/agreements/'||n.source_event_id
+                     when 'ORDER' then '/orders/'||n.source_event_id
+                     when 'TRANSPORT_ASSIGNMENT' then case when sh.id is not null then '/shipments/'||sh.id else '/transport?assignmentId='||n.source_event_id end
+                     when 'SHIPMENT' then '/shipments/'||n.source_event_id
+                     when 'PAYMENT' then '/payments?transactionId='||n.source_event_id
+                     when 'PRICE_ALERT' then '/alerts'
+                     else '/notifications'
+                   end "href",
+                   n.created_at "createdAt",n.read_at "readAt",
+                   count(*) filter(where n.read_at is null) over() "unreadCount"
+            from notifications n
+            left join offers off on n.reference_type='OFFER' and off.id=n.source_event_id
+            left join shipments sh on n.reference_type='TRANSPORT_ASSIGNMENT' and sh.transport_assignment_id=n.source_event_id
+            where n.user_id=? order by n.created_at desc limit 100
+            """, userId(auth));
+    }
     @GetMapping("/notifications/unread-count") Map<String,Object> unreadCount(Authentication auth){return Map.of("unreadCount",jdbc.queryForObject("select count(*) from notifications where user_id=? and read_at is null",Long.class,userId(auth)));}
     @PostMapping("/notifications/{id}/read") Map<String,Object> read(@PathVariable long id,Authentication auth){int n=jdbc.update("update notifications set read_at=coalesce(read_at,now()) where id=? and user_id=?",id,userId(auth));if(n==0)throw new ResponseStatusException(HttpStatus.NOT_FOUND);return Map.of("id",id,"read",true);}
     @PostMapping("/notifications/read-all") Map<String,Object> readAll(Authentication auth){int n=jdbc.update("update notifications set read_at=coalesce(read_at,now()) where user_id=?",userId(auth));return Map.of("updated",n);}

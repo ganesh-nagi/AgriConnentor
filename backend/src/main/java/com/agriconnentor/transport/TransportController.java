@@ -62,7 +62,7 @@ public class TransportController {
     @GetMapping("/transporter/assignments") @PreAuthorize("hasRole('TRANSPORTER')")
     List<Map<String,Object>> incomingAssignments(Authentication auth) {
         long transporter=userId(auth);
-        return jdbc.queryForList("select a.id,a.order_id \"orderId\",o.order_number \"orderNumber\",o.quantity,o.unit,o.delivery_address \"deliveryAddress\",a.vehicle_id \"vehicleId\",a.cargo_quantity \"cargoQuantity\",a.agreed_charge \"agreedCharge\",a.payer_party \"payerParty\",a.buyer_freight_approved_at \"buyerFreightApprovedAt\",a.status,s.id \"shipmentId\",s.status shipmentStatus from transport_assignments a join orders o on o.id=a.order_id join shipments s on s.transport_assignment_id=a.id where a.transporter_user_id=? order by a.created_at desc",transporter);
+        return jdbc.queryForList("select a.id,a.order_id \"orderId\",o.order_number \"orderNumber\",o.quantity,o.unit,o.delivery_address \"deliveryAddress\",a.vehicle_id \"vehicleId\",a.cargo_quantity \"cargoQuantity\",a.agreed_charge \"agreedCharge\",a.payer_party \"payerParty\",a.buyer_freight_approved_at \"buyerFreightApprovedAt\",a.status,s.id \"shipmentId\",s.status \"shipmentStatus\" from transport_assignments a join orders o on o.id=a.order_id join shipments s on s.transport_assignment_id=a.id where a.transporter_user_id=? order by a.created_at desc",transporter);
     }
 
     @PostMapping("/transporter/vehicles") @PreAuthorize("hasRole('TRANSPORTER')") @Transactional
@@ -140,7 +140,7 @@ public class TransportController {
         boolean party=participant(order,user);
         if(!party&&!hasRole(user,"TRANSPORTER")) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if(!party&&jdbc.queryForObject("select count(*) from transport_assignments where order_id=? and transporter_user_id=?",Integer.class,orderId,user)==0) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return jdbc.queryForList("select a.id,a.order_id \"orderId\",a.transporter_user_id \"transporterUserId\",a.vehicle_id \"vehicleId\",a.cargo_quantity \"cargoQuantity\",a.unit,a.pickup_address \"pickupAddress\",a.delivery_address \"deliveryAddress\",a.expected_pickup_at \"expectedPickupAt\",a.expected_delivery_at \"expectedDeliveryAt\",a.agreed_charge \"agreedCharge\",a.payer_party \"payerParty\",a.buyer_freight_approved_at \"buyerFreightApprovedAt\",a.status,s.id \"shipmentId\",s.status shipmentStatus,a.created_at \"createdAt\" from transport_assignments a join shipments s on s.transport_assignment_id=a.id where a.order_id=? and (? or a.transporter_user_id=?) order by a.created_at",orderId,party,user);
+        return jdbc.queryForList("select a.id,a.order_id \"orderId\",a.transporter_user_id \"transporterUserId\",a.vehicle_id \"vehicleId\",a.cargo_quantity \"cargoQuantity\",a.unit,a.pickup_address \"pickupAddress\",a.delivery_address \"deliveryAddress\",a.expected_pickup_at \"expectedPickupAt\",a.expected_delivery_at \"expectedDeliveryAt\",a.agreed_charge \"agreedCharge\",a.payer_party \"payerParty\",a.buyer_freight_approved_at \"buyerFreightApprovedAt\",a.status,s.id \"shipmentId\",s.status \"shipmentStatus\",a.created_at \"createdAt\" from transport_assignments a join shipments s on s.transport_assignment_id=a.id where a.order_id=? and (? or a.transporter_user_id=?) order by a.created_at",orderId,party,user);
     }
 
     @GetMapping("/transport-assignments/{id}") Map<String,Object> assignment(@PathVariable long id,Authentication auth) {
@@ -152,18 +152,23 @@ public class TransportController {
 
     @PostMapping("/transport-assignments/{id}/buyer-freight-approval") @PreAuthorize("hasRole('BUYER')") @Transactional
     Map<String,Object> approveFreight(@PathVariable long id,@Valid @RequestBody FreightApproval body,Authentication auth) {
-        long buyer=userId(auth); Map<String,Object> a=assignment(id,auth);
+        long buyer=userId(auth);
+        Map<String,Object> a=jdbc.queryForMap("select id,order_id,payer_party,agreed_charge,status from transport_assignments where id=? for update",id);
         Map<String,Object> order=order(((Number)a.get("order_id")).longValue());
         if(((Number)order.get("buyer_id")).longValue()!=buyer) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if(!"PROPOSED".equals(a.get("status"))) throw conflict("Only a proposed assignment can approve freight");
         if(!"BUYER".equals(a.get("payer_party"))||body.approvedAmount().compareTo((BigDecimal)a.get("agreed_charge"))!=0) throw bad("Freight approval must match the proposed buyer-paid charge");
-        jdbc.update("update transport_assignments set buyer_freight_approved_at=now(),updated_at=now(),version=version+1 where id=? and status='PROPOSED'",id);
+        jdbc.update("update transport_assignments set buyer_freight_approved_at=coalesce(buyer_freight_approved_at,now()),updated_at=now(),version=version+1 where id=? and status='PROPOSED'",id);
         return assignment(id,auth);
     }
 
     @PostMapping("/transport-assignments/{id}/reject") @PreAuthorize("hasRole('TRANSPORTER')") @Transactional
     Map<String,Object> reject(@PathVariable long id,Authentication auth) {
-        long transporter=userId(auth); Map<String,Object> a=jdbc.queryForMap("select a.order_id,a.transporter_user_id,a.status,a.id from transport_assignments a where a.id=? for update",id);
+        long transporter=userId(auth);
+        Map<String,Object> order=jdbc.queryForMap("select o.id,o.status from orders o join transport_assignments a on a.order_id=o.id where a.id=? for update of o",id);
+        Map<String,Object> a=jdbc.queryForMap("select a.order_id,a.transporter_user_id,a.status,a.id from transport_assignments a where a.id=? for update",id);
         if(((Number)a.get("transporter_user_id")).longValue()!=transporter) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if("CANCELLED".equals(order.get("status"))) throw conflict("Order has been cancelled");
         if(!"PROPOSED".equals(a.get("status"))) throw conflict("Only a proposed assignment can be rejected");
         Long shipmentId=jdbc.queryForObject("select id from shipments where transport_assignment_id=?",Long.class,id);
         jdbc.update("update transport_assignments set status='REJECTED',updated_at=now(),version=version+1 where id=?",id);
@@ -171,19 +176,25 @@ public class TransportController {
         jdbc.update("insert into shipment_status_history(shipment_id,from_status,to_status,changed_by_user_id,reason) values (?, 'PENDING','CANCELLED',?,'Transporter rejected assignment')",shipmentId,transporter);
         invalidateOtps(id);
         jdbc.update("update orders set status='TRANSPORT_PENDING',transport_charge=null,version=version+1 where id=?",a.get("order_id"));
+        jdbc.update("insert into order_status_history(order_id,from_status,to_status,changed_by_user_id,reason) values (?,?,'TRANSPORT_PENDING',?,'Transporter rejected assignment')",a.get("order_id"),order.get("status"),transporter);
         return Map.of("id",id,"status","REJECTED");
     }
 
     @PostMapping("/transport-assignments/{id}/cancel") @PreAuthorize("hasRole('SELLER')") @Transactional
     Map<String,Object> cancel(@PathVariable long id,Authentication auth) {
-        long seller=userId(auth); Map<String,Object> a=jdbc.queryForMap("select order_id,status from transport_assignments where id=? for update",id);Map<String,Object> order=order(((Number)a.get("order_id")).longValue());
+        long seller=userId(auth);
+        Map<String,Object> order=jdbc.queryForMap("select o.id,o.status,o.seller_id from orders o join transport_assignments a on a.order_id=o.id where a.id=? for update of o",id);
+        Map<String,Object> a=jdbc.queryForMap("select order_id,status from transport_assignments where id=? for update",id);
         if(((Number)order.get("seller_id")).longValue()!=seller) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if("CANCELLED".equals(order.get("status"))) throw conflict("Order has been cancelled");
         if(!"PROPOSED".equals(a.get("status"))) throw conflict("Only a proposed assignment can be cancelled before pickup");
         Long shipmentId=jdbc.queryForObject("select id from shipments where transport_assignment_id=?",Long.class,id);
         jdbc.update("update transport_assignments set status='CANCELLED',updated_at=now(),version=version+1 where id=?",id);
         jdbc.update("update shipments set status='CANCELLED',cancelled_at=now(),tracking_ended_at=now(),updated_at=now(),version=version+1 where transport_assignment_id=? and status='PENDING'",id); invalidateOtps(id);
         jdbc.update("insert into shipment_status_history(shipment_id,from_status,to_status,changed_by_user_id,reason) values (?, 'PENDING','CANCELLED',?,'Seller cancelled assignment')",shipmentId,seller);
-        jdbc.update("update orders set status='TRANSPORT_PENDING',transport_charge=null,version=version+1 where id=?",a.get("order_id")); return Map.of("id",id,"status","CANCELLED");
+        jdbc.update("update orders set status='TRANSPORT_PENDING',transport_charge=null,version=version+1 where id=?",a.get("order_id"));
+        jdbc.update("insert into order_status_history(order_id,from_status,to_status,changed_by_user_id,reason) values (?,?,'TRANSPORT_PENDING',?,'Seller cancelled assignment')",a.get("order_id"),order.get("status"),seller);
+        return Map.of("id",id,"status","CANCELLED");
     }
 
     @PostMapping("/transport-assignments/{id}/delay") @PreAuthorize("hasRole('TRANSPORTER')") @Transactional

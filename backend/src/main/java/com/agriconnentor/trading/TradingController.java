@@ -192,6 +192,8 @@ public class TradingController {
         BigDecimal quantity=body.allocatedQuantity(),reserved=(BigDecimal)r.get("quantity");
         BigDecimal min=jdbc.queryForObject("select min_purchase_quantity from produce_listings where id=?",BigDecimal.class,a.get("listingId"));
         if(quantity.compareTo(min)<0 || quantity.compareTo(reserved)>0 || quantity.compareTo((BigDecimal)a.get("negotiatedQuantity"))!=0) throw bad("Confirmed quantity must match the current agreement and reserved allocation");
+        BigDecimal totalAmount = quantity.multiply((BigDecimal)a.get("negotiatedUnitPrice")).setScale(2, RoundingMode.HALF_UP);
+        if(totalAmount.signum()<=0) throw bad("Order total amount must be greater than zero");
         jdbc.update("insert into agreement_confirmations(agreement_id,agreement_version,party_role,confirmed_by_user_id) values (?,?,?,?) on conflict(agreement_id,agreement_version,party_role) do nothing",id,body.agreementVersion(),role,actor);
         int confirmations=jdbc.queryForObject("select count(*) from agreement_confirmations where agreement_id=? and agreement_version=?",Integer.class,id,body.agreementVersion());
         if(confirmations<2) return Map.of("agreement",agreement(id,actor),"confirmed",true,"orderCreated",false);
@@ -199,14 +201,14 @@ public class TradingController {
         long listing=((Number)a.get("listingId")).longValue();
         jdbc.queryForObject("select id from produce_listings where id=? for update",Long.class,listing);
         BigDecimal released=reserved.subtract(quantity);
-        jdbc.update("update produce_listings set reserved_quantity=reserved_quantity-?,committed_quantity=committed_quantity+?,available_quantity=available_quantity+?,status=case when available_quantity+? > 0 or (reserved_quantity-?) > 0 then 'PARTIALLY_SOLD' else 'SOLD_OUT' end,updated_at=now(),version=version+1 where id=?",
+        jdbc.update("update produce_listings set reserved_quantity=reserved_quantity-?,committed_quantity=committed_quantity+?,available_quantity=available_quantity+?,status=case when status in ('PAUSED','CLOSED','EXPIRED') then status when available_quantity+? > 0 or (reserved_quantity-?) > 0 then 'PARTIALLY_SOLD' else 'SOLD_OUT' end,updated_at=now(),version=version+1 where id=?",
             reserved,quantity,released,released,reserved,listing);
         jdbc.update("update inventory_reservations set status='CONSUMED',released_at=now(),version=version+1 where id=? and status='ACTIVE'",r.get("id"));
         jdbc.update("update offers set status='CONVERTED',updated_at=now(),version=version+1 where id=?",a.get("offerId"));
         jdbc.update("update agreements set status='CONFIRMED',updated_at=now(),version=version+1 where id=?",id);
         String number="AC-"+UUID.randomUUID().toString().replace("-","").substring(0,16).toUpperCase(java.util.Locale.ROOT);
         Long orderId=jdbc.queryForObject("insert into orders(order_number,agreement_id,listing_id,seller_id,buyer_id,quantity,unit_price,total_amount,unit,delivery_date,delivery_address,destination_state,destination_district,status) values (?,?,?,?,?,?,?,?,?,?,?,?,?,'CONFIRMED') on conflict(agreement_id) do update set agreement_id=excluded.agreement_id returning id",
-            Long.class,number,id,listing,a.get("sellerId"),a.get("buyerId"),quantity,a.get("negotiatedUnitPrice"),quantity.multiply((BigDecimal)a.get("negotiatedUnitPrice")).setScale(2,RoundingMode.HALF_UP),a.get("unit"),a.get("deliveryDate"),a.get("deliveryAddress"),a.get("destinationState"),a.get("destinationDistrict"));
+            Long.class,number,id,listing,a.get("sellerId"),a.get("buyerId"),quantity,a.get("negotiatedUnitPrice"),totalAmount,a.get("unit"),a.get("deliveryDate"),a.get("deliveryAddress"),a.get("destinationState"),a.get("destinationDistrict"));
         jdbc.update("insert into order_status_history(order_id,from_status,to_status,changed_by_user_id,reason) values (?,null,'CONFIRMED',?,'Agreement mutually confirmed')",orderId,actor);
         return Map.of("agreement",agreement(id,actor),"order",order(orderId,actor),"confirmed",true,"orderCreated",true);
     }
@@ -242,6 +244,13 @@ public class TradingController {
         jdbc.update("update produce_listings set committed_quantity=committed_quantity-?,available_quantity=available_quantity+case when status not in ('CLOSED','EXPIRED') and (sale_by_date is null or sale_by_date>=current_date) then ? else 0 end,unavailable_quantity=unavailable_quantity+case when status in ('CLOSED','EXPIRED') or (sale_by_date is not null and sale_by_date<current_date) then ? else 0 end,status=case when status in ('CLOSED','EXPIRED') then status when sale_by_date is not null and sale_by_date<current_date then 'EXPIRED' when available_quantity+? > 0 then 'PARTIALLY_SOLD' else 'SOLD_OUT' end,updated_at=now(),version=version+1 where id=?",quantity,quantity,quantity,quantity,listing);
         jdbc.update("update orders set status='CANCELLED',version=version+1 where id=? and status in ('CONFIRMED','TRANSPORT_PENDING')",id);
         jdbc.update("insert into order_status_history(order_id,from_status,to_status,changed_by_user_id,reason) values (?,?,'CANCELLED',?,'Mutual pre-pickup consent')",id,o.get("status"),actor);
+        List<Long> pendingShipments=jdbc.queryForList("select id from shipments where order_id=? and status='PENDING' for update",Long.class,id);
+        jdbc.update("update transport_assignments set status='CANCELLED',updated_at=now(),version=version+1 where order_id=? and status='PROPOSED'",id);
+        for(Long shipmentId:pendingShipments){
+            int updated=jdbc.update("update shipments set status='CANCELLED',cancelled_at=now(),tracking_ended_at=now(),updated_at=now(),version=version+1 where id=? and status='PENDING'",shipmentId);
+            if(updated==1)jdbc.update("insert into shipment_status_history(shipment_id,from_status,to_status,changed_by_user_id,reason) values (?,'PENDING','CANCELLED',?,'Order cancelled by mutual consent')",shipmentId,actor);
+            jdbc.update("update otp_challenges set status='EXPIRED',version=version+1 where shipment_id=? and status='ACTIVE'",shipmentId);
+        }
         return Map.of("id",id,"status","CANCELLED","cancellationPending",false);
     }
 

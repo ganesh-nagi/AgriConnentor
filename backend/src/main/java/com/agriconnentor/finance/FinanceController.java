@@ -39,10 +39,11 @@ public class FinanceController {
         return jdbc.queryForList("""
             select p.id,p.order_id \"orderId\",p.transport_assignment_id \"transportAssignmentId\",p.kind,
                    p.payer_user_id \"payerUserId\",payer.full_name \"payerName\",p.payee_user_id \"payeeUserId\",
-                   payee.full_name \"payeeName\",p.amount,p.currency,p.status,p.created_at \"createdAt\",
+                   payee.full_name \"payeeName\",p.amount,p.currency,p.status,t.reference,p.created_at \"createdAt\",
                    p.updated_at \"updatedAt\",(p.payer_user_id=?) \"canSimulate\",true \"simulatedOnly\"
             from payment_obligations p join users payer on payer.id=p.payer_user_id
             join users payee on payee.id=p.payee_user_id
+            left join payment_transactions t on t.obligation_id=p.id and t.status='SIMULATED_SUCCEEDED'
             where p.payer_user_id=? or p.payee_user_id=? order by p.created_at desc,p.id desc
             """, actor, actor, actor);
     }
@@ -62,7 +63,7 @@ public class FinanceController {
         List<Map<String,Object>> obligations = jdbc.queryForList("""
             select kind,status,amount,payer_user_id \"payerUserId\",payee_user_id \"payeeUserId\",
                    transport_assignment_id \"transportAssignmentId\"
-            from payment_obligations where order_id=? order by created_at desc,id desc
+            from payment_obligations where order_id=? and status <> 'CANCELLED' order by created_at desc,id desc
             """, id);
         Map<String,Object> produce = obligations.stream().filter(row -> "PRODUCE".equals(row.get("kind"))).findFirst().orElse(null);
         Map<String,Object> transport = obligations.stream().filter(row -> "TRANSPORT".equals(row.get("kind"))).findFirst().orElse(null);
