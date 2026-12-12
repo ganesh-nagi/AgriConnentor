@@ -86,6 +86,8 @@ describe('AgriConnentor landing page', () => {
     renderApp('/dashboard')
     expect(await screen.findByText('Active produce')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('3')).toBeInTheDocument())
+    expect(screen.getByText('Payments due')).toBeInTheDocument()
+    expect(screen.queryByText('dashboard.paymentsDue')).not.toBeInTheDocument()
     expect(screen.getByText('Tomatoes')).toBeInTheDocument()
     expect(screen.queryByText(/"activeListings"/)).not.toBeInTheDocument()
   })

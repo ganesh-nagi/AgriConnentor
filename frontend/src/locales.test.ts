@@ -14,4 +14,10 @@ describe('locale resources', () => {
     expect(flattenedKeys(te)).toEqual(english)
     expect(flattenedKeys(hi)).toEqual(english)
   })
+
+  it('provides a localized payment metric label in all supported languages', () => {
+    expect(en.dashboard.paymentsDue).toBe('Payments due')
+    expect(te.dashboard.paymentsDue).toBe('చెల్లించాల్సిన చెల్లింపులు')
+    expect(hi.dashboard.paymentsDue).toBe('देय भुगतान')
+  })
 })

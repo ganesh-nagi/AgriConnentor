@@ -127,6 +127,7 @@
     "agreementsToConfirm": "Agreements to confirm",
     "agreementsHint": "Your next confirmation",
     "ordersHint": "Confirmed transactions",
+    "paymentsDue": "Payments due",
     "paymentHint": "Waiting for action",
     "submittedOffers": "Offers awaiting a seller",
     "offersHint": "Your submitted offers",
