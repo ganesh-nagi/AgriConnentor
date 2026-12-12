@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/agriconnentor
+    username: agriconnentor
+    password: REPLACE_WITH_LOCAL_DATABASE_PASSWORD
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
