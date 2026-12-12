@@ -39,4 +39,10 @@ describe('locale resources', () => {
       expect(JSON.stringify(te[section])).not.toContain('??')
     }
   })
+
+  it('contains no corrupted question-mark sequences in any locale file', () => {
+    for (const [name, bundle] of Object.entries({ en, hi, te })) {
+      expect(JSON.stringify(bundle), `${name}.json contains corrupted ??`).not.toContain('??')
+    }
+  })
 })

@@ -33,7 +33,7 @@ export function OfferForm({ listingId, unit, minimum }: { listingId: string; uni
       <h3>{t('trading.offerFormTitle')}</h3>
       <label>{t('trading.quantityLabel', { unit })}<input name="requestedQuantity" type="number" min={minimum} step="0.001" required /></label>
       <label>{t('trading.offerPricePerUnit', { unit })}<input name="offeredPrice" type="number" min="0.01" step="0.01" required /></label>
-      <label>{t('trading.requiredDeliveryDate')}<input name="requiredDeliveryDate" type="date" /></label>
+      <label>{t('trading.requiredDeliveryDate')}<input name="requiredDeliveryDate" type="date" max="2099-12-31" /></label>
       <label>{t('trading.deliveryNotes')}<textarea name="deliveryInfo" maxLength={500} /></label>
       {mutation.error && <p className="form-error" role="alert">{mutation.error.message}</p>}
       {mutation.isSuccess && <p role="status">{t('trading.offerSubmitted')}</p>}
